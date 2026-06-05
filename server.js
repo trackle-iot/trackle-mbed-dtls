@@ -19,22 +19,34 @@ class DtlsServer extends EventEmitter {
 			sendClose: true
 		}, options);
 		this.sockets = {};
-		this.dgramSocket = dgram.createSocket('udp4');
 		this._onMessage = this._onMessage.bind(this);
 		this.listening = false;
 		this.resumingSessions = {};
-		this.dgramSocket.on('message', this._onMessage);
-		this.dgramSocket.once('listening', () => {
+
+		if (options.socket) {
+			// Shared/external dgram socket (demux router scenario): the router
+			// owns the socket lifecycle (bind/close) and dispatches each datagram
+			// to handleMessage(). We must NOT bind, listen, or close it here, and
+			// we must NOT subscribe to its 'message' event (the router decides
+			// which wrapper handles each packet).
+			this.dgramSocket = options.socket;
+			this._externalSocket = true;
 			this.listening = true;
-			this.emit('listening');
-		});
-		this.dgramSocket.once('error', err => {
-			this.emit('error', err);
-			this._closeSocket();
-		});
-		this.dgramSocket.once('close', () => {
-			this._socketClosed();
-		});
+		} else {
+			this.dgramSocket = dgram.createSocket('udp4');
+			this.dgramSocket.on('message', this._onMessage);
+			this.dgramSocket.once('listening', () => {
+				this.listening = true;
+				this.emit('listening');
+			});
+			this.dgramSocket.once('error', err => {
+				this.emit('error', err);
+				this._closeSocket();
+			});
+			this.dgramSocket.once('close', () => {
+				this._socketClosed();
+			});
+		}
 
 		let key = Buffer.isBuffer(options.key) ? options.key : fs.readFileSync(options.key);
 		// likely a PEM encoded key, add null terminating byte
@@ -62,7 +74,24 @@ class DtlsServer extends EventEmitter {
 	}
 
 	listen(port, hostname, callback) {
+		if (this._externalSocket) {
+			// The shared socket is bound/owned by the router; nothing to bind here.
+			if (typeof hostname === 'function') {
+				callback = hostname;
+			}
+			if (callback) {
+				this.once('listening', callback);
+			}
+			process.nextTick(() => this.emit('listening'));
+			return;
+		}
 		this.dgramSocket.bind(port, hostname, callback);
+	}
+
+	// Public entrypoint for an external demux router to feed datagrams in.
+	// Mirrors the internal _onMessage(msg, rinfo, cb) signature.
+	handleMessage(msg, rinfo, cb) {
+		return this._onMessage(msg, rinfo, cb);
 	}
 
 	close(callback) {
@@ -350,7 +379,10 @@ class DtlsServer extends EventEmitter {
 	}
 
 	_endSockets() {
-		if (this.dgramSocket) {
+		if (this.dgramSocket && !this._externalSocket) {
+			// Only detach our own listener; with a shared socket we never
+			// subscribed to 'message' (the router dispatches) and we must not
+			// disturb the other wrapper sharing the same socket.
 			this.dgramSocket.removeListener('message', this._onMessage);
 		}
 		this.dgramSocket = null;
@@ -372,6 +404,15 @@ class DtlsServer extends EventEmitter {
 	}
 
 	_closeSocket() {
+		if (this._externalSocket) {
+			// We don't own the shared socket: just tear down our client sockets
+			// and emit 'close' without closing the underlying dgram socket.
+			process.nextTick(() => {
+				this._socketClosed();
+			});
+			return;
+		}
+
 		if (!this.listening) {
 			process.nextTick(() => {
 				this._socketClosed();
