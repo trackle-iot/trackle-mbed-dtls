@@ -2,15 +2,22 @@
 
 var path = require('path');
 var dtls = require('../index');
+var stek = require('../stek');
 
 const opts = {
 	key: path.join(__dirname, '../test/private.der'),
+	// A real deployment must use a FIXED STEK (env var / secret manager) so
+	// tickets survive restarts and are shared across instances - see stek.js.
+	// A freshly generated one is used here only because this is a throwaway
+	// example process.
+	stek: stek.generateStek(),
 	debug: 5,
 	handshakeTimeoutMin: 3000
 };
 
 const dtlsserver = dtls.createServer(opts, socket => {
-	console.log(`secure connection from ${socket.remoteAddress}:${socket.remotePort}`);
+	console.log(`secure connection from ${socket.remoteAddress}:${socket.remotePort} ` +
+		`(cid=${socket.cid && socket.cid.toString('hex')}, sessionReused=${socket.sessionReused})`);
 	socket.on('data', msg => {
 		//console.log('received:', msg.toString('utf8'));
 		socket.write(msg);
@@ -35,17 +42,5 @@ dtlsserver.on('error', err => {
 dtlsserver.on('listening', () => {
 	const addr = dtlsserver.address();
 	console.log(`dtls listening on ${addr.address}:${addr.port}`);
-});
-dtlsserver.on('newSession', (sessionId, sessionData, callback) => {
-	console.log('*** new session callback ***', sessionId);
-	process.nextTick(() => {
-		callback();
-	});
-});
-dtlsserver.on('resumeSession', (sessionId, callback) => {
-	console.log('*** resume session callback ***', sessionId);
-	process.nextTick(() => {
-		callback(null, null);
-	});
 });
 dtlsserver.listen(5683);

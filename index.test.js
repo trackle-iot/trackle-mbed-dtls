@@ -10,10 +10,12 @@ const assert = require('assert');
 const expect = chai.expect;
 
 const dtls = require('./index');
+const stek = require('./stek');
 
 const opts = {
 	cert: path.join(__dirname, 'test/public.der'),
-	key: path.join(__dirname, 'test/private.der')
+	key: path.join(__dirname, 'test/private.der'),
+	stek: stek.generateStek()
 };
 
 describe('createServer', function() {

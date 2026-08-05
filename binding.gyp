@@ -116,8 +116,7 @@
         "src/init.cc",
         "src/Constants.cc",
         "src/DtlsServer.cc",
-        "src/DtlsSocket.cc",
-        "src/SessionWrap.cc"
+        "src/DtlsSocket.cc"
       ],
       "include_dirs": [
         "<!@(node -p \"require('node-addon-api').include\")",

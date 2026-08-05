@@ -1,6 +1,5 @@
 
 #include "DtlsSocket.h"
-#include "SessionWrap.h"
 
 #include <stdlib.h>
 
@@ -19,12 +18,11 @@ Napi::Value DtlsSocket::Initialize(Napi::Env& env, Napi::Object& exports) {
 		InstanceMethod("receiveData", &DtlsSocket::ReceiveDataFromNode),
 		InstanceMethod("close", &DtlsSocket::Close),
 		InstanceMethod("send", &DtlsSocket::Send),
-		InstanceMethod("resumeSession", &DtlsSocket::ResumeSession),
-		InstanceMethod("renegotiate", &DtlsSocket::Renegotiate),
 		InstanceAccessor("publicKey", &DtlsSocket::GetPublicKey, nullptr),
 		InstanceAccessor("publicKeyPEM", &DtlsSocket::GetPublicKeyPEM, nullptr),
 		InstanceAccessor("outCounter", &DtlsSocket::GetOutCounter, nullptr),
-		InstanceAccessor("session", &DtlsSocket::GetSession, nullptr),
+		InstanceAccessor("cid", &DtlsSocket::GetCid, nullptr),
+		InstanceAccessor("sessionReused", &DtlsSocket::GetSessionReused, nullptr),
 	});
 
 	constructor = Napi::Persistent(func);
@@ -95,10 +93,13 @@ Napi::Value DtlsSocket::GetOutCounter(const Napi::CallbackInfo& info) {
 	return Napi::Buffer<unsigned char>::Copy(env, ssl_context.cur_out_ctr, 8);
 }
 
-Napi::Value DtlsSocket::GetSession(const Napi::CallbackInfo& info) {
+Napi::Value DtlsSocket::GetCid(const Napi::CallbackInfo& info) {
 	Napi::Env env = info.Env();
-	Napi::Object sess = SessionWrap::CreateFromContext(env, &ssl_context, random);
-	return sess;
+	return Napi::Buffer<unsigned char>::Copy(env, cid, MBED_CID_LEN);
+}
+
+Napi::Value DtlsSocket::GetSessionReused(const Napi::CallbackInfo& info) {
+	return Napi::Boolean::New(info.Env(), session_reused_);
 }
 
 Napi::Value DtlsSocket::Close(const Napi::CallbackInfo& info) {
@@ -115,34 +116,6 @@ Napi::Value DtlsSocket::Send(const Napi::CallbackInfo& info) {
 	return Napi::Number::New(env, ret);
 }
 
-Napi::Value DtlsSocket::ResumeSession(const Napi::CallbackInfo& info) {
-	Napi::Env env = info.Env();
-
-	Napi::Object sessWrap = info[0].As<Napi::Object>();
-	if (sessWrap.IsEmpty()) {
-		error("ResumeSession requires one argument, was null");
-		return Napi::Number::New(env, 0);
-	}
-
-	SessionWrap *sess = Napi::ObjectWrap<SessionWrap>::Unwrap(sessWrap);
-	bool ret = resume(sess);
-	return Napi::Number::New(env, ret);
-}
-
-Napi::Value DtlsSocket::Renegotiate(const Napi::CallbackInfo& info) {
-	Napi::Env env = info.Env();
-
-	if (info[0].IsUndefined()) {
-		proceed();
-		return Napi::Boolean::New(env, false);
-	}
-
-	SessionWrap *sess =  Napi::ObjectWrap<SessionWrap>::Unwrap(info[0].As<Napi::Object>());
-	renegotiate(sess);
-
-	return Napi::Boolean::New(env, true);
-}
-
 int net_send( void *ctx, const unsigned char *buf, size_t len ) {
 	DtlsSocket* socket = (DtlsSocket*)ctx;
 	return socket->send_encrypted(buf, len);
@@ -153,16 +126,25 @@ int net_recv( void *ctx, unsigned char *buf, size_t len ) {
 	return socket->recv(buf, len);
 }
 
+// new DtlsSocket(server, ip, sendCb, handshakeCb, errorCb)
 DtlsSocket::DtlsSocket(const Napi::CallbackInfo& info) :
 		Napi::ObjectWrap<DtlsSocket>(info),
 		env(info.Env()) {
+	// Bounds/type-check before Unwrap(): with NAPI_DISABLE_CPP_EXCEPTIONS set,
+	// an invalid/missing argument here would otherwise silently produce a
+	// garbage native pointer instead of throwing, crashing the process on
+	// first use rather than raising a catchable JS exception.
+	if (info.Length() < 5 || !info[0].IsObject() || !info[1].IsString() ||
+			!info[2].IsFunction() || !info[3].IsFunction() || !info[4].IsFunction()) {
+		Napi::TypeError::New(env, "DtlsSocket(server, ip, sendCb, handshakeCb, errorCb) requires all 5 arguments").ThrowAsJavaScriptException();
+		return;
+	}
+
 	DtlsServer *server = Napi::ObjectWrap<DtlsServer>::Unwrap(info[0].As<Napi::Object>());
 	std::string client_ip = (std::string) info[1].As<Napi::String>();
 	send_cb = Napi::Persistent(info[2].As<Napi::Function>());
 	handshake_cb = Napi::Persistent(info[3].As<Napi::Function>());
 	error_cb = Napi::Persistent(info[4].As<Napi::Function>());
-	resume_sess_cb = Napi::Persistent(info[5].As<Napi::Function>());
-	session_wait = false;
 	recv_buf = nullptr;
 	recv_len = 0;
 	int ret;
@@ -196,54 +178,22 @@ DtlsSocket::DtlsSocket(const Napi::CallbackInfo& info) :
 		throwError(ret);
 		return;
 	}
-}
 
-bool DtlsSocket::resume(SessionWrap *sess) {
-	ssl_context.major_ver = MBEDTLS_SSL_MAJOR_VERSION_3;
-	ssl_context.minor_ver = MBEDTLS_SSL_MINOR_VERSION_3;
-
-	ssl_context.state = MBEDTLS_SSL_HANDSHAKE_WRAPUP;
-	ssl_context.handshake->resume = 1;
-
-	ssl_context.in_epoch = sess->in_epoch;
-
-	memcpy(ssl_context.cur_out_ctr, sess->out_ctr, 8);
-	memcpy(random, sess->randbytes, 64);
-	memcpy(ssl_context.handshake->randbytes, sess->randbytes, 64);
-	memcpy(ssl_context.session_negotiate->master, sess->master, 48);
-
-	ssl_context.session_negotiate->id_len = sess->id_len;
-	memcpy(ssl_context.session_negotiate->id, sess->id, sess->id_len);
-
-	ssl_context.session_negotiate->ciphersuite = sess->ciphersuite;
-
-	if (!mbedtls_ssl_ciphersuite_from_id(sess->ciphersuite))
+	/* RFC 9146 Connection ID: pick the CID we want the peer to use when
+	 * sending us encrypted records, so we can keep routing to this same
+	 * DtlsSocket after the peer's IP:port changes (see server.js CID
+	 * routing). This applies to subsequent handshakes on this context and
+	 * does not itself trigger one. */
+	if((ret = mbedtls_ctr_drbg_random(server->rng(), cid, MBED_CID_LEN)) != 0)
 	{
-		error(MBEDTLS_ERR_SSL_NO_USABLE_CIPHERSUITE);
-		return false;
+		throwError(ret);
+		return;
 	}
-
-	int err = mbedtls_ssl_derive_keys(&ssl_context);
-	if (err)
+	if((ret = mbedtls_ssl_set_cid(&ssl_context, MBEDTLS_SSL_CID_ENABLED, cid, MBED_CID_LEN)) != 0)
 	{
-		error(err);
-		return false;
+		throwError(ret);
+		return;
 	}
-
-	ssl_context.in_msg = ssl_context.in_iv + ssl_context.transform_negotiate->ivlen -
-										ssl_context.transform_negotiate->fixed_ivlen;
-	ssl_context.out_msg = ssl_context.out_iv + ssl_context.transform_negotiate->ivlen -
-										 ssl_context.transform_negotiate->fixed_ivlen;
-
-	ssl_context.session_in = ssl_context.session_negotiate;
-	ssl_context.session_out = ssl_context.session_negotiate;
-
-	ssl_context.transform_in = ssl_context.transform_negotiate;
-	ssl_context.transform_out = ssl_context.transform_negotiate;
-
-	mbedtls_ssl_handshake_wrapup(&ssl_context);
-
-	return true;
 }
 
 void DtlsSocket::reset() {
@@ -305,74 +255,20 @@ int DtlsSocket::receive_data(unsigned char *buf, size_t len) {
 	return step();
 }
 
-void DtlsSocket::get_session_cache(mbedtls_ssl_session *session) {
-	session_wait = true;
-
-	resume_sess_cb.Call({
-		Napi::String::New(env, (const char*) session->id, session->id_len)
-	});
-}
-
-void DtlsSocket::renegotiate(SessionWrap *sess) {
-	mbedtls_ssl_session *session = ssl_context.session_negotiate;
-
-  if( session->ciphersuite != sess->ciphersuite ||
-      session->id_len != sess->id_len )
-      return;
-
-  if( memcmp( session->id, sess->id,
-              sess->id_len ) != 0 )
-      return;
-
-  memcpy( session->master, sess->master, 48 );
-
-  session->verify_result = 0;
-  ssl_context.handshake->resume = 1;
-
-	proceed();
-}
-
-void DtlsSocket::proceed() {
-	session_wait = false;
-	step();
-}
-
 int DtlsSocket::step() {
 	int ret;
 	// handshake
 	while (ssl_context.state != MBEDTLS_SSL_HANDSHAKE_OVER) {
+		// mbedTLS frees ssl_context.handshake as soon as the handshake
+		// completes (see mbedtls_ssl_handshake_wrapup_free_hs_transform()),
+		// so this is the last point at which the resume flag decided during
+		// this handshake (native session ticket resume, or none) can be read.
+		if (ssl_context.handshake != NULL) {
+			session_reused_ = (ssl_context.handshake->resume == 1);
+		}
+
 		ret = mbedtls_ssl_handshake_step(&ssl_context);
 		if (ret == 0) {
-			if (session_wait &&
-				(ssl_context.state == MBEDTLS_SSL_SERVER_HELLO ||
-				 ssl_context.state == MBEDTLS_SSL_HANDSHAKE_WRAPUP)) {
-				return 0;
-			}
-
-			if (ssl_context.state == MBEDTLS_SSL_SERVER_HELLO &&
-					ssl_context.handshake->resume == 0 &&
-					ssl_context.session_negotiate->id_len != 0) {
-				get_session_cache(ssl_context.session_negotiate);
-
-				// copy client random (renegotiation)
-				if (ssl_context.handshake->resume == 1) {
-					memcpy(random, ssl_context.handshake->randbytes, 32);
-				}
-				return 0;
-			}
-
-			// nasty grabbing of server random in renegotiation case
-			if (ssl_context.state == MBEDTLS_SSL_SERVER_CHANGE_CIPHER_SPEC &&
-					ssl_context.handshake->resume == 1) {
-				memcpy(random + 32, ssl_context.out_msg + 6, 32);
-			}
-
-			// normal handshake random grab
-			if (ssl_context.state == MBEDTLS_SSL_SERVER_CERTIFICATE)
-			{
-				memcpy(random, ssl_context.handshake->randbytes, 64);
-			}
-
 			// keep looping to send everything
 			continue;
 		} else if (ret == MBEDTLS_ERR_SSL_HELLO_VERIFY_REQUIRED) {

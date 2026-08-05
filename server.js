@@ -1,16 +1,49 @@
 'use strict';
 
+// DTLS 1.2 server (mbedTLS) with RFC 9146 Connection ID and native, stateless
+// session tickets. Structurally mirrors the sibling trackle-wolf-dtls
+// DtlsServer (DTLS 1.3/wolfSSL) so both wrappers can sit behind the same
+// demux router / CoAP-device layer:
+//   - Resume is native mbedTLS session tickets with a FIXED STEK loaded from
+//     config (see stek.js). There is NO custom JS-level session cache and NO
+//     per-device Redis blob; the old 'resumeSession'/'lookupKey' events and
+//     resumeSocket()/'forceDeviceRehandshake' machinery do not exist anymore.
+//   - IP change is handled by Connection ID (RFC 9146), exposed as
+//     socket.cid, with the same _cidSockets/updatePeer() pattern as the 1.3
+//     wrapper.
+// Differences that remain, because they don't apply/aren't possible on the
+// DTLS 1.2 side:
+//   - The DTLS 1.2 HelloVerifyRequest cookie mechanism (unrelated to CID or
+//     tickets, unaffected by this) has no equivalent needed on the 1.3 side.
+//   - sendServerCertificate lets the app skip sending the server cert during
+//     the handshake (DTLS 1.2 RPK-specific option); DTLS 1.3 always sends it.
+//   - There is no per-socket sendSessionTicket(deviceId): mbedTLS writes the
+//     ticket synchronously as part of the handshake itself (no post-handshake
+//     ticket message like TLS 1.3's), at a point where the client is already
+//     authenticated via its raw public key. That public key is embedded in
+//     the ticket by mbedTLS itself (mbedtls_ssl_session_save/load), so
+//     socket.publicKey/publicKeyPEM keep working transparently after a
+//     ticket-based resume with no extra plumbing needed here.
+//
+// This wrapper always expects to be driven by an external demux router via
+// handleMessage(); it can also bind its own socket for standalone use/testing.
+
 var dgram = require('dgram');
 var fs = require('fs');
 var EventEmitter = require('events').EventEmitter;
 
 var DtlsSocket = require('./socket');
+var stek = require('./stek');
 var mbed = require('bindings')('node_mbed_dtls.node');
 
 const ALERT_CONTENT_TYPE = 21;
-const APPLICATION_DATA_CONTENT_TYPE = 23;
-const IP_CHANGE_CONTENT_TYPE = 254;
 const DUMB_PING_CONTENT_TYPE = 112;
+// Outer content type of a DTLS 1.2 record carrying a Connection ID (RFC 9146,
+// "tls12_cid"). The real content type is only known after decryption.
+const TLS12_CID_CONTENT_TYPE = 25;
+// Byte offset of the CID within a tls12_cid record:
+// type(1) + version(2) + epoch(2) + sequence_number(6) = 11.
+const CID_RECORD_OFFSET = 11;
 
 class DtlsServer extends EventEmitter {
 	constructor(options) {
@@ -19,9 +52,12 @@ class DtlsServer extends EventEmitter {
 			sendClose: true
 		}, options);
 		this.sockets = {};
+		// CID -> { socket, key } map for CID-based IP-change routing (in-memory
+		// only, not persisted — cross-instance IP changes fall back to ticket
+		// resume, same as the DTLS 1.3 sibling wrapper).
+		this._cidSockets = new Map();
 		this._onMessage = this._onMessage.bind(this);
 		this.listening = false;
-		this.resumingSessions = {};
 
 		if (options.socket) {
 			// Shared/external dgram socket (demux router scenario): the router
@@ -55,22 +91,27 @@ class DtlsServer extends EventEmitter {
 			key = Buffer.concat([key, Buffer.from([0])]);
 		}
 
-		this.mbedServer = new mbed.DtlsServer(key, options.debug);
+		// Fixed STEK from config/env. Throws early (fail-fast) if missing/invalid,
+		// because without it resume across restart/instances breaks silently.
+		const stekKey = stek.loadStek(options);
+
+		this.mbedServer = new mbed.DtlsServer(key, stekKey, options.debug || 0);
+		this._cidLen = this.mbedServer.cidLength;
+
 		if (options.handshakeTimeoutMin) {
 			this.mbedServer.handshakeTimeoutMin = options.handshakeTimeoutMin;
 		}
 		if (options.handshakeTimeoutMax) {
 			this.mbedServer.handshakeTimeoutMax = options.handshakeTimeoutMax;
 		}
+		if (typeof options.ticketLifetime === 'number') {
+			this.mbedServer.ticketLifetime = options.ticketLifetime;
+		}
 		let sendServerCertificate = 0; // default skip send certificate to client
 		if (options.sendServerCertificate) {
 			sendServerCertificate = 1;
 		}
 		this.mbedServer.sendServerCertificate = sendServerCertificate;
-
-		this.on('forceDeviceRehandshake', (rinfo, deviceId) => {
-			this._forceDeviceRehandshake(rinfo, deviceId);
-		})
 	}
 
 	listen(port, hostname, callback) {
@@ -113,221 +154,93 @@ class DtlsServer extends EventEmitter {
 		process.nextTick(() => callback(numConnections));
 	}
 
-	resumeSocket(rinfo, session) {
-		const key = `${rinfo.address}:${rinfo.port}`;
-		let client = this.sockets[key];
-		if (client) {
-			return false;
-		}
-
-		this.sockets[key] = client = this._createSocket(rinfo, true);
-		if (client.resumeSession(session)) {
-			this.emit('secureConnection', client, session);
-			return true;
-		}
-		return false;
-	}
-
 	_debug() {
 		if (this.options.debug) {
 			console.log(...arguments);
 		}
 	}
 
-	_handleIpChange(msg, key, rinfo, deviceId) {
-		this.resumingSessions[key] = true;
-		const lookedUp = this.emit('lookupKey', deviceId, (err, oldRinfo) => {
-			if (!err && oldRinfo) {
-				if (rinfo.address === oldRinfo.address && rinfo.port === oldRinfo.port) {
-					// The IP and port have not changed.
-					// The device just thought they might have.
-					// the extra DTLS option has been stripped already, handle the message as normal
-					// like normal using the client we already had.
-					this._debug(`handleIpChange: ignoring ip change because address did not change ip=${key}, deviceID=${deviceId}`);
-					delete this.resumingSessions[key];
-					this._onMessage(msg, rinfo, (client, received) => {
-						// 'received' is true or false based on whether the message is pushed into the stream
-						if (!received) {
-							this.emit('forceDeviceRehandshake', rinfo, deviceId);
-						}
-					});
-					return;
-				}
-				// The IP and/or port have changed
-				// Attempt to send to oldRinfo which will
-				// a) attempt session resumption (if the client with old address and port doesnt exist yet)
-				// b) attempt to send the message to the old old address and port
-				this._onMessage(msg, oldRinfo, (client, received) =>
-					new Promise((resolve, reject) => {
-						const oldKey = `${oldRinfo.address}:${oldRinfo.port}`;
-						// if the message went through OK
-						if (received) {
-							this._debug(`handleIpChange: message successfully received, changing ip address fromip=${oldKey}, toip=${key}, deviceID=${deviceId}`);
-							// change IP
-							client.remoteAddress = rinfo.address;
-							client.remotePort = rinfo.port;
-							// move in lookup table
-							this.sockets[key] = client;
-							if (this.sockets[oldKey]) {
-								delete this.sockets[oldKey];
-							}
-							client.emit('ipChanged', oldRinfo, deviceId, () => {
-								delete this.resumingSessions[key];
-								resolve(true);
-							}, err => {
-								if (err) {
-									this.emit('forceDeviceRehandshake', rinfo, deviceId);
-									reject(err);
-								}
-								delete this.resumingSessions[key];
-								reject();
-							});
-						} else {
-							this._debug(`handleIpChange: message not successfully received, NOT changing ip address fromip=${oldKey}, toip=${key}, deviceID=${deviceId}`);
-							this.emit('forceDeviceRehandshake', rinfo, deviceId);
-							delete this.resumingSessions[key];
-						}
-					})
-				);
-			} else {
-				// In May 2019 some devices were stuck with bad sessions, never handshaking.
-				// https://app.clubhouse.io/particle/milestone/32301/manage-next-steps-associated-with-device-connectivity-issues-starting-may-2nd-2019
-				// This cloud-side solution was discovered by Eli Thomas which caused
-				// mbedTLS to fail a socket read and initiate a handshake.
-				this._debug(`Device in 'move session' lock state attempting to force it to re-handshake deviceID=${deviceId}`, key);
-				//Always EMIT this event instead of calling _forceDeviceRehandshake internally this allows the DS to device wether to send the packet or not to the device
-				this.emit('forceDeviceRehandshake', rinfo, deviceId);
-				delete this.resumingSessions[key];
-			}
-		});
-		return lookedUp;
-	}
-
-	_forceDeviceRehandshake(rinfo, deviceId) {
-		this._debug(`Attempting force re-handshake by sending malformed hello request packet to ${deviceId} socket ${rinfo.port} ${rinfo.address}`);
-
-		// Construct the 'session killing' Avada Kedavra packet
-		const malformedHelloRequest = Buffer.from([
-			0x16,                                 // Handshake message type 22
-			0xfe, 0xfd,                           // DTLS 1.2
-			0x00, 0x01,                           // Epoch
-			0x00, 0x00, 0x00, 0x00, 0x00, 0x00,   // Sequence number, works when set to anything, therefore chose 0x00
-			0x00, 0x10,                           // Data length, this has to be >= 16 (minumum) (deliberatly set to 0x10 (16) which is > the data length (2) that follows to force an mbed error on the device
-			0x00,                                 // HandshakeType hello_request
-			0x00                                  // Handshake body, intentionally too short at a single byte
-		]);
-
-		// Sending the malformed hello request back over the raw UDP socket
-		this.dgramSocket.send(malformedHelloRequest, rinfo.port, rinfo.address);
-	}
-
-	_attemptResume(client, msg, key, cb) {
-		this.resumingSessions[key] = true;
-		const lcb = cb || (() => { });
-		const called = this.emit('resumeSession', key, client, async (err, session) => {
-			if (!err && session) {
-				const resumed = client.resumeSession(session);
-				if (resumed) {
-					client.cork();
-					let received;
-					if (msg.length === 1 && msg[0] === DUMB_PING_CONTENT_TYPE) {
-						received = true;
-					} else {
-						received = client.receive(msg);
-					}
-					// callback before secureConnection so
-					// IP can be changed
-					if (cb) {
-						try {
-							await lcb(client, received);
-						} catch (err) {
-							this.emit('forceDeviceRehandshake', { address: client.remoteAddress, port: client.remotePort });
-						}
-					}
-					if (received) {
-						this.emit('secureConnection', client, session);
-					}
-
-					client.uncork();
-					delete this.resumingSessions[key];
-					return;
-				}
-			}
-			// client.receive(msg); // removed because it generates
-			// clientError: SSL - Processing of the ClientHello handshake message failed 
-			// Socket error: -30976 sessionKey=127.0.0.1=61109
-			if (this.sockets[key]) {
-				this.sockets[key].end();
-				delete this.sockets[key];
-			}
-			if (cb) {
-				lcb(null, false);
-			} else {
-				this.emit('forceDeviceRehandshake', { address: client.remoteAddress, port: client.remotePort });
-			}
-			delete this.resumingSessions[key];
-		});
-
-		// if somebody was listening, session will attempt to be resumed
-		// do not process with receive until resume finishes
-		return called;
-	}
-
 	_onMessage(msg, rinfo, cb) {
 		const key = `${rinfo.address}:${rinfo.port}`;
 		this._debug(key, msg);
 
-		if (this.resumingSessions[key]) {
-			return;
-		}
-		
-		// special IP changed content type
-		if (msg.length > 0 && msg[0] === IP_CHANGE_CONTENT_TYPE) {
-			this._debug("IP_CHANGE_CONTENT_TYPE");
-			const idLen = msg[msg.length - 1];
-			const idStartIndex = msg.length - idLen - 1;
-			const deviceId = msg.slice(idStartIndex, idStartIndex + idLen).toString('hex').toLowerCase();
-			// handle special case of ip change (with tinydtls trackle lib 2.0)
-			if (msg[1] === DUMB_PING_CONTENT_TYPE) {
-				this._debug("type DUMB_PING_CONTENT_TYPE");
-				// return content type to DumbPing
-				msg = [DUMB_PING_CONTENT_TYPE];
-			} else {
-				this._debug("type APPLICATION_DATA_CONTENT_TYPE");
-				// slice off id and length, return content type to ApplicationData
-				msg = msg.slice(0, idStartIndex);
-				msg[0] = APPLICATION_DATA_CONTENT_TYPE;
-			}
-			this._debug(`received ip change ip=${key}, deviceID=${deviceId}`);
-			if (this._handleIpChange(msg, key, rinfo, deviceId)) {
-				return;
-			}
-		}
-
 		let client = this.sockets[key];
-		if (!client) {
-			this.sockets[key] = client = this._createSocket(rinfo);
-			if ((msg.length > 0 && msg[0] === APPLICATION_DATA_CONTENT_TYPE) || (msg.length === 1 && msg[0] === DUMB_PING_CONTENT_TYPE)) {
-				if (this._attemptResume(client, msg, key, cb)) {
-					return;
-				}
-			}
-		}
 
 		if (msg.length > 0 && msg[0] === ALERT_CONTENT_TYPE) {
-			this._debug("ALERT_CONTENT_TYPE", key);
+			this._debug('ALERT_CONTENT_TYPE', key);
 			if (client) {
 				client.end();
 				delete this.sockets[key];
+			} else if (cb) {
+				cb(null, false);
+			}
+			return;
+		}
+
+		// Dumb ping is a single byte with no room for a CID, so it is matched
+		// purely by ip:port. If the device's IP changed since the last real
+		// record, the ping is simply dropped until a real CID-bearing record
+		// re-establishes routing for the new address - same accepted
+		// limitation as the DTLS 1.3/wolfSSL sibling wrapper.
+		if (msg.length === 1 && msg[0] === DUMB_PING_CONTENT_TYPE) {
+			if (client) {
+				client.emit('dumbPing');
+				if (cb) {
+					cb(client, true);
+				}
+			} else if (cb) {
+				cb(null, false);
+			}
+			return;
+		}
+
+		// Device-restart detection: a DTLS ClientHello always uses the legacy
+		// record header (content-type 0x16, epoch 0x0000 at bytes 3-4).  If a
+		// connected socket already exists for this ip:port and we receive such a
+		// record, the device has restarted and is starting a new handshake from
+		// the same address.  Feed the packet to the old mbedTLS session would
+		// cause it to be ignored (the session expects post-handshake epoch
+		// traffic, not a new ClientHello).  Instead, tear down the stale socket
+		// immediately and let the new handshake proceed on a fresh socket —
+		// same pattern as trackle-wolf-dtls.
+		if (client && client.connected &&
+				msg.length >= 5 &&
+				msg[0] === 0x16 &&          // DTLS Handshake record type
+				msg[3] === 0x00 && msg[4] === 0x00) {  // epoch 0 → new handshake
+			this._debug(`device restart detected on ${key}: replacing stale connected socket`);
+			const stale = client;
+			stale.sendClose = false;    // device is gone; skip close_notify
+			delete this.sockets[key];   // unregister before _end() fires 'close'
+			stale._end();
+			client = null;
+		}
+
+		if (!client &&
+				msg.length >= CID_RECORD_OFFSET + this._cidLen &&
+				msg[0] === TLS12_CID_CONTENT_TYPE) {
+			const cidHex = msg.slice(CID_RECORD_OFFSET, CID_RECORD_OFFSET + this._cidLen).toString('hex');
+			const entry = this._cidSockets.get(cidHex);
+			if (entry) {
+				const oldKey = entry.key;
+				if (oldKey !== key) {
+					const [oldAddress, oldPortStr] = oldKey.split(':');
+					const oldRinfo = { address: oldAddress, port: parseInt(oldPortStr, 10) };
+					this._debug(`CID IP-change: ${oldKey} -> ${key}`);
+					if (this.sockets[oldKey] === entry.socket) {
+						delete this.sockets[oldKey];
+					}
+					entry.socket.updatePeer(rinfo, oldRinfo);
+					this.sockets[key] = entry.socket;
+					entry.key = key;
+				}
+				client = entry.socket;
+			} else {
+				this._debug(`unknown CID ${cidHex} from ${key}, dropping`);
 			}
 		}
 
-		if (msg.length === 1 && msg[0] === DUMB_PING_CONTENT_TYPE) {
-			client.emit("dumbPing");
-			if (cb) {
-				cb(client, true);
-			}
-			return;
+		if (!client) {
+			this.sockets[key] = client = this._createSocket(rinfo);
 		}
 
 		if (cb) {
@@ -342,7 +255,7 @@ class DtlsServer extends EventEmitter {
 		}
 	}
 
-	_createSocket(rinfo, selfRestored) {
+	_createSocket(rinfo) {
 		var client = new DtlsSocket(this, rinfo.address, rinfo.port);
 		client.sendClose = this.options.sendClose;
 		this._attachToSocket(client);
@@ -356,9 +269,25 @@ class DtlsServer extends EventEmitter {
 			}
 		});
 		client.once('close', () => {
-			const key = `${client.remoteAddress}:${client.remotePort}`
-			delete this.sockets[key];
-			client = null;
+			const key = `${client.remoteAddress}:${client.remotePort}`;
+			// Guard: only delete if this socket is still the current owner of
+			// the key. A CID-tracked IP change can move a socket to a new key
+			// while a stale 'close' for its old key is still in flight. A device
+			// restart from the same ip:port also creates a replacement socket at
+			// the same key before this event fires.
+			if (this.sockets[key] === client) {
+				delete this.sockets[key];
+			}
+			// Clean up the CID mapping too (same guard: the CID entry must
+			// still point to this socket).
+			const cid = client.cid;
+			if (cid && cid.length > 0) {
+				const cidHex = cid.toString('hex');
+				const entry = this._cidSockets.get(cidHex);
+				if (entry && entry.socket === client) {
+					this._cidSockets.delete(cidHex);
+				}
+			}
 			if (this._closing && Object.keys(this.sockets).length === 0) {
 				this._closeSocket();
 			}
@@ -371,7 +300,16 @@ class DtlsServer extends EventEmitter {
 			this.sockets[key] = socket;
 		});
 
+		// After the handshake, register the CID for routing future records
+		// that arrive from a different ip:port (CID-based IP change).
 		client.once('secureConnect', () => {
+			const cid = client.cid;
+			if (cid && cid.length > 0) {
+				const cidHex = cid.toString('hex');
+				const key = `${client.remoteAddress}:${client.remotePort}`;
+				this._cidSockets.set(cidHex, { socket: client, key });
+				this._debug('CID registered', cidHex, 'for', key);
+			}
 			this.emit('secureConnection', client);
 		});
 
@@ -394,6 +332,7 @@ class DtlsServer extends EventEmitter {
 			}
 		});
 		this.sockets = {};
+		this._cidSockets.clear();
 	}
 
 	_socketClosed() {

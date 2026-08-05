@@ -33,10 +33,19 @@
 
 #define MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT
 
+/* RFC 9146 Connection ID (patched from draft-05, see mbedtls/library/ssl_msg.c
+ * and mbedtls/include/mbedtls/ssl.h) for stateless address roaming, and
+ * native session tickets (with a custom fixed-STEK write/parse callback, see
+ * src/DtlsServer.cc) for stateless session resumption across restarts. */
+#define MBEDTLS_SSL_DTLS_CONNECTION_ID
+#define MBEDTLS_SSL_SESSION_TICKETS
+
 /* mbed TLS modules */
 #define MBEDTLS_HMAC_DRBG_C
 #define MBEDTLS_AES_C
 #define MBEDTLS_CCM_C
+#define MBEDTLS_GCM_C   /* AES-256-GCM for the session ticket encryption key (STEK) */
+#define MBEDTLS_SSL_TICKET_C
 #define MBEDTLS_CIPHER_C
 #define MBEDTLS_CTR_DRBG_C
 #define MBEDTLS_ENTROPY_C

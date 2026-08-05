@@ -1,3 +1,30 @@
+# 4.0.0
+
+* **Breaking:** replace the custom JS/native session-resume, IP-change and
+  renegotiation machinery with native DTLS 1.2 mechanisms:
+  * Session resume is now native mbedTLS session tickets, encrypted/decrypted
+    with a fixed, externally supplied STEK (see `stek.js`) so tickets survive
+    server restarts and are honored by any instance sharing the same STEK.
+    `DtlsServer` now requires a `stek`/`stekFile` option (or `DTLS12_STEK`/
+    `DTLS12_STEK_FILE` env var).
+  * IP address changes are now handled via Connection ID (RFC 9146) instead of
+    the `IP_CHANGE_CONTENT_TYPE` wire hack: each socket exposes a `cid`, and
+    the server re-routes records arriving from a new ip:port that carry a
+    known CID, via the new `socket.updatePeer()`.
+  * Removed: `SessionWrap` (native + JS), `socket.resumeSession()`,
+    `socket.renegotiate()`, `socket.session`, `server.resumeSocket()`,
+    `server._handleIpChange()`, `server._forceDeviceRehandshake()`,
+    `server._attemptResume()`, the `newSession`/`resumeSession`/`lookupKey`/
+    `renegotiate`/`forceDeviceRehandshake` events, and `IP_CHANGE_CONTENT_TYPE`.
+  * Added: `socket.cid`, `socket.sessionReused`, `socket.updatePeer()`,
+    `server.mbedServer.ticketLifetime`, `stek.js`.
+* Patched the vendored mbedTLS 2.22.0 Connection ID implementation from
+  `draft-ietf-tls-dtls-connection-id-05` to the final RFC 9146 wire format
+  (extension number and AEAD/MAC additional-data layout) for interop with
+  RFC 9146 clients, without upgrading to mbedTLS 3.x.
+* The HelloVerifyRequest cookie mechanism (`MBEDTLS_SSL_COOKIE_C`) is
+  unchanged.
+
 # 2.5.0 - 29 Jan 2019
 
 * updating mbedtls submodule to 2.9.0

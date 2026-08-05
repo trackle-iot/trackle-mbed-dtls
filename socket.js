@@ -1,5 +1,11 @@
 'use strict';
 
+// DTLS 1.2 client socket (mbedTLS). Structurally mirrors the sibling
+// trackle-wolf-dtls DtlsSocket (DTLS 1.3/wolfSSL): same cid/sessionReused/
+// updatePeer() shape. See server.js for the remaining differences between
+// the two wrappers (cookie mechanism, sendServerCertificate, how the peer's
+// public key survives a ticket-based resume).
+
 const stream = require('stream');
 
 var mbed = require('bindings')('node_mbed_dtls.node');
@@ -27,8 +33,7 @@ class DtlsSocket extends stream.Duplex {
 			this.mbedSocket = new mbed.DtlsSocket(server.mbedServer, key,
 				this._sendEncrypted.bind(this),
 				this._handshakeComplete.bind(this),
-				this._error.bind(this),
-				this._renegotiate.bind(this));
+				this._error.bind(this));
 
 			// handshake control loop: it calls the mbedtls receiveData like a loop in order to:
 			// 1) increase dtls timeout counters for packet retransmission
@@ -50,16 +55,28 @@ class DtlsSocket extends stream.Duplex {
 	}
 
 	get publicKey() {
-		return (this.mbedSocket && this.mbedSocket.publicKey) || new Buffer(0);
+		return (this.mbedSocket && this.mbedSocket.publicKey) || Buffer.alloc(0);
 	}
 	get publicKeyPEM() {
-		return (this.mbedSocket && this.mbedSocket.publicKeyPEM) || new Buffer(0);
+		return (this.mbedSocket && this.mbedSocket.publicKeyPEM) || Buffer.alloc(0);
 	}
 	get outCounter() {
 		return this.mbedSocket && this.mbedSocket.outCounter;
 	}
-	get session() {
-		return this.mbedSocket && this.mbedSocket.session;
+	// RFC 9146 Connection ID of this connection (Buffer), or undefined before
+	// the socket has been created. This is the server's own RX CID (what the
+	// peer must send to reach us), used by server.js for CID-based routing
+	// when the peer's ip:port changes.
+	get cid() {
+		return this.mbedSocket && this.mbedSocket.cid;
+	}
+	// True if the completed handshake was a native session-ticket resumption
+	// rather than a full handshake. The peer's raw public key (see publicKey/
+	// publicKeyPEM above) is available either way: mbedTLS embeds it in the
+	// session ticket itself (mbedtls_ssl_session_save/load), so it survives
+	// resume with no extra plumbing needed on our end.
+	get sessionReused() {
+		return (this.mbedSocket && this.mbedSocket.sessionReused) || false;
 	}
 
 	get sendClose() {
@@ -69,23 +86,14 @@ class DtlsSocket extends stream.Duplex {
 		this._sendClose = value;
 	}
 
-	resumeSession(session) {
-		if (!session || !this.mbedSocket) {
-			return false;
-		}
-
-		const s = new mbed.SessionWrap();
-		s.restore(session);
-
-		const success = this.mbedSocket.resumeSession(s);
-		if (success) {
-			this.connected = true;
-			this.resumed = true;
-		}
-		if (this._handshakeLoop) {
-			clearInterval(this._handshakeLoop);
-		}
-		return success;
+	// Update the peer address after a CID-tracked IP change. Called by
+	// server.js once it observes the same CID from a new ip:port. Purely a
+	// JS-side bookkeeping update: the native HelloVerifyRequest cookie is
+	// only checked during the initial handshake and is unaffected by this.
+	updatePeer(rinfo, oldRinfo) {
+		this.remoteAddress = rinfo.address;
+		this.remotePort = rinfo.port;
+		this.emit('ipChanged', oldRinfo);
 	}
 
 	_read() {
@@ -160,33 +168,6 @@ class DtlsSocket extends stream.Duplex {
 		this._end();
 	}
 
-	_renegotiate(sessionId) {
-		const done = this._renegotiateCallback.bind(this);
-		if (!this.server.emit('renegotiate', sessionId.toString('hex'), this, done)) {
-			process.nextTick(done);
-		}
-	}
-
-	_renegotiateCallback(err, data) {
-		let s;
-
-		if (!err && data) {
-			s = new mbed.SessionWrap();
-			err = s.restore(data);
-		}
-
-		if (err) {
-			this._end();
-			return;
-		}
-
-		this.mbedSocket.renegotiate(s || undefined);
-		this.resumed = true;
-		if (this._handshakeLoop) {
-			clearInterval(this._handshakeLoop);
-		}
-	}
-
 	receive(msg) {
 		if (!this.mbedSocket) {
 			return false;
@@ -236,7 +217,6 @@ class DtlsSocket extends stream.Duplex {
 		this.emit('close', false);
 		this.removeAllListeners();
 		this._resetting = false;
-		this.resumed = false;
 		this.connected = false;
 		if (this._handshakeLoop) {
 			clearInterval(this._handshakeLoop);

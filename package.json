@@ -1,6 +1,6 @@
 {
   "name": "trackle-mbed-dtls",
-  "version": "3.4.0",
+  "version": "4.0.0",
   "description": "Node mbed DTLS",
   "main": "index.js",
   "scripts": {
@@ -8,7 +8,7 @@
     "debug": "node-gyp rebuild -j 8 --debug",
     "clean": "node-gyp clean",
     "install": "node-gyp rebuild",
-    "test": "mocha **/*.test.js"
+    "test": "mocha \"*.test.js\" \"test/unit/*.test.js\""
   },
   "author": "Bryce Kahle",
   "license": "Apache-2.0",

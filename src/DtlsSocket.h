@@ -7,7 +7,6 @@
 #include "mbedtls/timing.h"
 
 #include "DtlsServer.h"
-#include "SessionWrap.h"
 
 #define KEY_BUF_LENGTH 1024
 #define RECV_BUF_LENGTH 1400
@@ -19,12 +18,11 @@ public:
 	Napi::Value ReceiveDataFromNode(const Napi::CallbackInfo& info);
 	Napi::Value Close(const Napi::CallbackInfo& info);
 	Napi::Value Send(const Napi::CallbackInfo& info);
-	Napi::Value ResumeSession(const Napi::CallbackInfo& info);
-	Napi::Value Renegotiate(const Napi::CallbackInfo& info);
 	Napi::Value GetPublicKey(const Napi::CallbackInfo& info);
 	Napi::Value GetPublicKeyPEM(const Napi::CallbackInfo& info);
 	Napi::Value GetOutCounter(const Napi::CallbackInfo& info);
-	Napi::Value GetSession(const Napi::CallbackInfo& info);
+	Napi::Value GetCid(const Napi::CallbackInfo& info);
+	Napi::Value GetSessionReused(const Napi::CallbackInfo& info);
 	DtlsSocket(const Napi::CallbackInfo& info);
 	int send_encrypted(const unsigned char *buf, size_t len);
 	int recv(unsigned char *buf, size_t len);
@@ -36,10 +34,6 @@ public:
 	void error(int ret);
 	void error(const char *buf);
 	void reset();
-	void get_session_cache(mbedtls_ssl_session *session);
-	void renegotiate(SessionWrap *sess);
-	bool resume(SessionWrap *sess);
-	void proceed();
 
 	~DtlsSocket();
 
@@ -50,7 +44,6 @@ private:
 	Napi::FunctionReference send_cb;
 	Napi::FunctionReference error_cb;
 	Napi::FunctionReference handshake_cb;
-	Napi::FunctionReference resume_sess_cb;
 	mbedtls_ssl_context ssl_context;
 	mbedtls_timing_delay_context timer;
 	mbedtls_ssl_config* ssl_config;
@@ -59,8 +52,18 @@ private:
 	unsigned char *ip;
 	size_t ip_len;
 
-	bool session_wait;
-	uint8_t random[64];
+	// RFC 9146 Connection ID for this connection: generated once at socket
+	// creation and set via mbedtls_ssl_set_cid() before the first handshake.
+	// It survives mbedtls_ssl_session_reset() (used by DtlsSocket::reset()
+	// on HelloVerifyRequest retries), since the CID API doc explicitly states
+	// it applies to "subsequent handshakes" on the same context.
+	unsigned char cid[MBED_CID_LEN];
+
+	// Captured from ssl_context.handshake->resume right before the handshake
+	// params get freed (mbedTLS frees ssl->handshake as soon as the
+	// handshake completes, unlike e.g. wolfSSL's wolfSSL_session_reused()
+	// which can be queried live after the fact). See step().
+	bool session_reused_ = false;
 };
 
 #endif

@@ -6,10 +6,13 @@ const path = require('path');
 const should = require('should');
 const sinon = require('sinon');
 const assert = require('assert');
+const crypto = require('crypto');
 
 const expect = chai.expect;
 
 const serverKey = fs.readFileSync(path.join(__dirname, '..', 'private.der'));
+// 48-byte fixed STEK (16-byte name + 32-byte AES-256 key), see stek.js.
+const serverStek = crypto.randomBytes(48);
 const { DtlsSocket, DtlsServer } = require('bindings')('node_mbed_dtls.node');
 
 
@@ -30,14 +33,12 @@ describe('DtlsSocket', function() {
 		let sendCb;
 		let handshakeCb;
 		let errorCb;
-		let sessResumeCb;
 
 		beforeEach(function () {
-			server = new DtlsServer(serverKey);
+			server = new DtlsServer(serverKey, serverStek);
 			sendCb = sinon.stub();
 			handshakeCb = sinon.stub();
 			errorCb = sinon.stub();
-			sessResumeCb = sinon.stub();
 		});
 
 		it('should throw if constructed with no arguments', function () {
@@ -49,7 +50,18 @@ describe('DtlsSocket', function() {
 		});
 
 		it('should construct correctly given all arguments', function () {
-			expect(new DtlsSocket(server, '123.45.67.89', sendCb, handshakeCb, errorCb, sessResumeCb)).to.be.instanceOf(DtlsSocket);
+			expect(new DtlsSocket(server, '123.45.67.89', sendCb, handshakeCb, errorCb)).to.be.instanceOf(DtlsSocket);
+		});
+
+		it('should expose a fixed-length cid Buffer matching the server cidLength', function () {
+			const socket = new DtlsSocket(server, '123.45.67.89', sendCb, handshakeCb, errorCb);
+			expect(Buffer.isBuffer(socket.cid)).to.equal(true);
+			expect(socket.cid.length).to.equal(server.cidLength);
+		});
+
+		it('should have sessionReused === false before any handshake', function () {
+			const socket = new DtlsSocket(server, '123.45.67.89', sendCb, handshakeCb, errorCb);
+			expect(socket.sessionReused).to.equal(false);
 		});
 	});
 });
