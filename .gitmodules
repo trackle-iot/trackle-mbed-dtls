@@ -1,3 +1,4 @@
 [submodule "mbedtls"]
 	path = mbedtls
-	url = https://github.com/spark/mbedtls.git
+	url = https://github.com/trackle-iot/mbedtls-3.6.git
+	branch = feat-mbedtls-3.6.7

@@ -47,6 +47,15 @@ static const size_t kPubKeyLenBytes = 2;
 // SECP256R1 (91-byte DER), but leaves headroom for other curves.
 static const size_t kMaxPeerPubKeyDerLen = 256;
 
+// RFC 7250 raw public keys, no X.509 fallback: devices present (and expect
+// from us) a bare SubjectPublicKeyInfo instead of a certificate chain,
+// matching node-wolf-dtls's wolfSSL_CTX_set_client/server_cert_type(RPK)
+// configuration.
+static const int kRawPublicKeyCertTypes[] = {
+	MBEDTLS_TLS_CERT_TYPE_RAW_PUBLIC_KEY,
+	MBEDTLS_TLS_CERT_TYPE_NONE
+};
+
 void throwMbedTlsError(Napi::Env& env, int error) {
 	char buf[256] = {};
 	mbedtls_strerror(error, buf, sizeof(buf));
@@ -134,14 +143,21 @@ DtlsServer::DtlsServer(const Napi::CallbackInfo& info) : Napi::ObjectWrap<DtlsSe
 	mbedtls_debug_set_threshold(debug_level);
 #endif
 
+	// Seed the RNG before parsing the key: since mbedTLS 3.x,
+	// mbedtls_pk_parse_key() takes an f_rng/p_rng pair (used for blinding),
+	// so it must come after mbedtls_ctr_drbg_seed(), not before.
+	CHECK_MBEDTLS(mbedtls_ctr_drbg_seed(&ctr_drbg, mbedtls_entropy_func, &entropy, (const unsigned char *) pers, strlen(pers)));
+
 	/** This, as is, will not work for PEM keys, only DER */
-	int parse_key_result = mbedtls_pk_parse_key(&pkey, key, key_len, NULL, 0);
+	int parse_key_result = mbedtls_pk_parse_key(&pkey, key, key_len, NULL, 0, mbedtls_ctr_drbg_random, &ctr_drbg);
 	CHECK_MBEDTLS(parse_key_result);
 
-	CHECK_MBEDTLS(mbedtls_ctr_drbg_seed(&ctr_drbg, mbedtls_entropy_func, &entropy, (const unsigned char *) pers, strlen(pers)));
 	CHECK_MBEDTLS(mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_DATAGRAM, MBEDTLS_SSL_PRESET_DEFAULT));
 
-	mbedtls_ssl_conf_min_version(&conf, MBEDTLS_SSL_MAJOR_VERSION_3, MBEDTLS_SSL_MINOR_VERSION_3);
+	// mbedtls_ssl_conf_min_version()/MAJOR_VERSION_3/MINOR_VERSION_3 were
+	// removed by MBEDTLS_DEPRECATED_REMOVED; mbedtls_ssl_conf_min_tls_version()
+	// is the replacement.
+	mbedtls_ssl_conf_min_tls_version(&conf, MBEDTLS_SSL_VERSION_TLS1_2);
 
 	mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &ctr_drbg);
 	mbedtls_ssl_conf_dbg(&conf, my_debug, stdout);
@@ -152,9 +168,13 @@ DtlsServer::DtlsServer(const Napi::CallbackInfo& info) : Napi::ObjectWrap<DtlsSe
 	mbedtls_ssl_conf_dtls_cookies(&conf, mbedtls_ssl_cookie_write, mbedtls_ssl_cookie_check, &cookie_ctx);
 	mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
 
-	static int ssl_cert_types[] = { MBEDTLS_TLS_CERT_TYPE_RAW_PUBLIC_KEY, MBEDTLS_TLS_CERT_TYPE_NONE };
-	mbedtls_ssl_conf_client_certificate_types(&conf, ssl_cert_types);
-	mbedtls_ssl_conf_server_certificate_types(&conf, ssl_cert_types);
+	// RFC 7250 raw public keys for both directions: devices identify
+	// themselves with a bare EC public key (no X.509 chain/CA involved --
+	// trust is established out of band by the application, see
+	// GetPublicKeyPEM()/deviceId lookup on the JS side), and we don't ask
+	// devices to validate a server certificate either.
+	mbedtls_ssl_conf_client_certificate_types(&conf, kRawPublicKeyCertTypes);
+	mbedtls_ssl_conf_server_certificate_types(&conf, kRawPublicKeyCertTypes);
 
 	// RFC 9146 Connection ID: fixed length for every connection on this
 	// server/config, unrecognized incoming CIDs are silently ignored rather
@@ -280,24 +300,28 @@ int DtlsServer::TicketWrite(void *p_ticket, const mbedtls_ssl_session *session,
 	state_len_bytes[0] = (unsigned char) ((clear_len >> 8) & 0xFF);
 	state_len_bytes[1] = (unsigned char) (clear_len & 0xFF);
 
-	unsigned char* tag = state + clear_len;
-	size_t ciph_len;
-	ret = mbedtls_cipher_auth_encrypt(&self->ticket_cipher_ctx,
+	// mbedtls_cipher_auth_encrypt() was removed in favor of the _ext variant,
+	// which appends the tag to the output right after the ciphertext (i.e.
+	// exactly at `state + clear_len`, matching our wire format) instead of
+	// taking a separate tag output pointer.
+	size_t out_capacity = (size_t) (end - state);
+	size_t out_len;
+	ret = mbedtls_cipher_auth_encrypt_ext(&self->ticket_cipher_ctx,
 		iv, kTicketIvLen,
 		/* Additional data: key name, IV and state length */
 		key_name, kTicketHeaderLen,
 		state, clear_len,
-		state, &ciph_len,
-		tag, kTicketTagLen);
+		state, out_capacity,
+		&out_len, kTicketTagLen);
 	if (ret != 0) {
 		return ret;
 	}
-	if (ciph_len != clear_len) {
+	if (out_len != clear_len + kTicketTagLen) {
 		return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 	}
 
 	*lifetime = self->ticket_lifetime_;
-	*tlen = kTicketHeaderLen + ciph_len + kTicketTagLen;
+	*tlen = kTicketHeaderLen + out_len;
 	return 0;
 }
 
@@ -330,15 +354,17 @@ int DtlsServer::TicketParse(void *p_ticket, mbedtls_ssl_session *session,
 	if (len != kTicketHeaderLen + enc_len + kTicketTagLen) {
 		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
 	}
-	unsigned char* tag = state + enc_len;
-
+	// mbedtls_cipher_auth_decrypt() was removed in favor of the _ext variant,
+	// which expects the tag concatenated right after the ciphertext in the
+	// input (exactly our wire format: tag immediately follows state[0..enc_len)),
+	// instead of taking a separate tag input pointer.
 	size_t clear_len;
-	int ret = mbedtls_cipher_auth_decrypt(&self->ticket_cipher_ctx,
+	int ret = mbedtls_cipher_auth_decrypt_ext(&self->ticket_cipher_ctx,
 		iv, kTicketIvLen,
 		key_name, kTicketHeaderLen,
+		state, enc_len + kTicketTagLen,
 		state, enc_len,
-		state, &clear_len,
-		tag, kTicketTagLen);
+		&clear_len, kTicketTagLen);
 	if (ret != 0) {
 		return ret == MBEDTLS_ERR_CIPHER_AUTH_FAILED ? MBEDTLS_ERR_SSL_INVALID_MAC : ret;
 	}
@@ -445,11 +471,10 @@ void DtlsServer::SetHandshakeTimeoutMax(const Napi::CallbackInfo& info, const Na
 }
 
 void DtlsServer::SetSendServerCertificate(const Napi::CallbackInfo& info, const Napi::Value& value) {
-	uint32_t sendServerCertificate = value.As<Napi::Number>().Uint32Value();
-	if (sendServerCertificate == 0) {
-		// turn off server sending Certificate
-		mbedtls_ssl_conf_certificate_send(this->config(), MBEDTLS_SSL_SEND_CERTIFICATE_DISABLED);
-	}
+	bool send_certificate = value.ToBoolean();
+	mbedtls_ssl_conf_certificate_send(this->config(),
+		send_certificate ? MBEDTLS_SSL_SEND_CERTIFICATE_ENABLED : MBEDTLS_SSL_SEND_CERTIFICATE_DISABLED);
+	(void) info;
 }
 
 Napi::Value DtlsServer::GetTicketLifetime(const Napi::CallbackInfo& info) {

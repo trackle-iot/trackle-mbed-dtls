@@ -3,7 +3,12 @@
 
 #include <stdlib.h>
 
-#include "mbedtls/ssl_internal.h"
+// ssl_internal.h was renamed to ssl_misc.h and moved from the public
+// mbedtls/include/mbedtls/ to the private mbedtls/library/ (see
+// mbedtls/library/ssl_misc.h). We need it for the full definition of
+// mbedtls_ssl_handshake_params (ssl_context.handshake->resume below):
+// mbedtls/ssl.h only forward-declares that type.
+#include "ssl_misc.h"
 #include "mbedtls/pk.h"
 
 using namespace Napi;

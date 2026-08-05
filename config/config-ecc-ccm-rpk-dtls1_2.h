@@ -14,6 +14,15 @@
 #define MBEDTLS_HAVE_TIME_DATE
 #define MBEDTLS_DEPRECATED_REMOVED
 
+/* We access several struct fields directly (session->peer_cert, session->start,
+ * ssl_context.state/session/handshake/cur_out_ctr) from our native glue code in
+ * src/DtlsServer.cc and src/DtlsSocket.cc. Since mbedTLS 3.x those fields are
+ * wrapped in MBEDTLS_PRIVATE(), which renames them to private_<name> unless
+ * MBEDTLS_ALLOW_PRIVATE_ACCESS is defined. Defining it here would be too late:
+ * mbedtls/private_access.h is included by some public headers (e.g. entropy.h)
+ * before build_info.h processes this very file, so it must be a compiler
+ * command-line define instead (see binding.gyp's node_mbed_dtls target). */
+
 /* mbed TLS feature support */
 
 // TODO maybe MBEDTLS_AES_ALT and use OpenSSL from node?
@@ -33,9 +42,11 @@
 
 #define MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT
 
-/* RFC 9146 Connection ID (patched from draft-05, see mbedtls/library/ssl_msg.c
- * and mbedtls/include/mbedtls/ssl.h) for stateless address roaming, and
- * native session tickets (with a custom fixed-STEK write/parse callback, see
+/* RFC 9146 Connection ID (native support since mbedTLS 3.x, no local patch
+ * needed - MBEDTLS_SSL_DTLS_CONNECTION_ID_COMPAT defaults to 0, i.e. the
+ * final RFC 9146 wire format with extension number 54, not the old
+ * draft-05/254 one) for stateless address roaming, and native session
+ * tickets (with a custom fixed-STEK write/parse callback, see
  * src/DtlsServer.cc) for stateless session resumption across restarts. */
 #define MBEDTLS_SSL_DTLS_CONNECTION_ID
 #define MBEDTLS_SSL_SESSION_TICKETS
@@ -75,6 +86,7 @@
 
 #define MBEDTLS_DEBUG_C
 #define MBEDTLS_ERROR_C
+#define MBEDTLS_VERSION_C /* exposed at runtime via mbedtlsVersion, see src/init.cc */
 
 /* Save RAM at the expense of ROM */
 #define MBEDTLS_AES_ROM_TABLES
@@ -104,6 +116,8 @@
  */
 #define MBEDTLS_SSL_MAX_CONTENT_LEN             1400
 
-#include "mbedtls/check_config.h"
+/* Since mbedTLS 3.0, check_config.h is included automatically at the right
+ * point (after config adjustment) by mbedtls/build_info.h. Including it here
+ * ourselves would run too early and only produce a spurious warning. */
 
 #endif /* MBEDTLS_CONFIG_H */
