@@ -209,12 +209,19 @@ class DtlsSocket extends stream.Duplex {
 		return false;
 	}
 
-	end() {
+	// Close the DTLS socket.
+	//   end()                              → close_notify if sendClose
+	//   end({ alert: false })              → silent teardown (no alert)
+	//   end({ alert: { level, description } }) → that alert, no close_notify
+	end(opts) {
 		if (this._resetting) {
 			return;
 		}
 		this._clientEnd = true;
-		this._end();
+		const alert = opts && Object.prototype.hasOwnProperty.call(opts, 'alert')
+			? opts.alert
+			: undefined;
+		this._end(alert);
 	}
 
 	reset() {
@@ -228,7 +235,11 @@ class DtlsSocket extends stream.Duplex {
 		}
 	}
 
-	_end() {
+	// alert:
+	//   undefined → honour sendClose (close_notify or nothing)
+	//   false     → no alert
+	//   { level, description } → sendAlert instead of close_notify
+	_end(alert) {
 		if (this._ending) {
 			return;
 		}
@@ -236,7 +247,19 @@ class DtlsSocket extends stream.Duplex {
 
 		super.end();
 		this.push(null);
-		const noSend = !this._sendClose || this.mbedSocket.close();
+
+		let noSend = true;
+		if (this.mbedSocket) {
+			if (alert &&
+					typeof alert === 'object' &&
+					typeof alert.level === 'number' &&
+					typeof alert.description === 'number') {
+				noSend = this.mbedSocket.sendAlert(alert.level, alert.description);
+			} else if (alert !== false && this._sendClose) {
+				noSend = this.mbedSocket.close();
+			}
+		}
+
 		this.emit('closing');
 		this.mbedSocket = null;
 		if (this._handshakeLoop) {

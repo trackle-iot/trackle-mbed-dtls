@@ -22,6 +22,7 @@ Napi::Value DtlsSocket::Initialize(Napi::Env& env, Napi::Object& exports) {
 	Napi::Function func = DefineClass(env, "DtlsSocket", {
 		InstanceMethod("receiveData", &DtlsSocket::ReceiveDataFromNode),
 		InstanceMethod("close", &DtlsSocket::Close),
+		InstanceMethod("sendAlert", &DtlsSocket::SendAlert),
 		InstanceMethod("send", &DtlsSocket::Send),
 		InstanceAccessor("publicKey", &DtlsSocket::GetPublicKey, nullptr),
 		InstanceAccessor("publicKeyPEM", &DtlsSocket::GetPublicKeyPEM, nullptr),
@@ -129,6 +130,18 @@ Napi::Value DtlsSocket::Close(const Napi::CallbackInfo& info) {
 	int ret = close();
 
 	return Napi::Number::New(env, ret);
+}
+
+Napi::Value DtlsSocket::SendAlert(const Napi::CallbackInfo& info) {
+	Napi::Env env = info.Env();
+	if (info.Length() < 2 || !info[0].IsNumber() || !info[1].IsNumber()) {
+		Napi::TypeError::New(env, "sendAlert(level, description) requires two numbers")
+			.ThrowAsJavaScriptException();
+		return env.Undefined();
+	}
+	unsigned char level = (unsigned char) info[0].As<Napi::Number>().Uint32Value();
+	unsigned char description = (unsigned char) info[1].As<Napi::Number>().Uint32Value();
+	return Napi::Number::New(env, send_alert(level, description));
 }
 
 Napi::Value DtlsSocket::Send(const Napi::CallbackInfo& info) {
@@ -359,6 +372,13 @@ int DtlsSocket::close() {
 		return 1;
 	}
 	return mbedtls_ssl_close_notify(&ssl_context);
+}
+
+int DtlsSocket::send_alert(unsigned char level, unsigned char message) {
+	if (ssl_context.state != MBEDTLS_SSL_HANDSHAKE_OVER) {
+		return 1;
+	}
+	return mbedtls_ssl_send_alert_message(&ssl_context, level, message);
 }
 
 DtlsSocket::~DtlsSocket() {

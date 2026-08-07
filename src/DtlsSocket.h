@@ -17,6 +17,7 @@ public:
 	static Napi::Object New(const Napi::CallbackInfo& info);
 	Napi::Value ReceiveDataFromNode(const Napi::CallbackInfo& info);
 	Napi::Value Close(const Napi::CallbackInfo& info);
+	Napi::Value SendAlert(const Napi::CallbackInfo& info);
 	Napi::Value Send(const Napi::CallbackInfo& info);
 	Napi::Value GetPublicKey(const Napi::CallbackInfo& info);
 	Napi::Value GetPublicKeyPEM(const Napi::CallbackInfo& info);
@@ -32,6 +33,7 @@ public:
 	int step();
 	int store_data(const unsigned char *buf, size_t len);
 	int close();
+	int send_alert(unsigned char level, unsigned char message);
 	void error(int ret);
 	void error(const char *buf);
 	void reset();
