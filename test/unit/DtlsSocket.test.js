@@ -63,5 +63,10 @@ describe('DtlsSocket', function() {
 			const socket = new DtlsSocket(server, '123.45.67.89', sendCb, handshakeCb, errorCb);
 			expect(socket.sessionReused).to.equal(false);
 		});
+
+		it('should have ticketKeyHash undefined before any handshake', function () {
+			const socket = new DtlsSocket(server, '123.45.67.89', sendCb, handshakeCb, errorCb);
+			expect(socket.ticketKeyHash).to.equal(undefined);
+		});
 	});
 });

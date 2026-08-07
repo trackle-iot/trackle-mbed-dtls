@@ -20,10 +20,11 @@
 //   - There is no per-socket sendSessionTicket(deviceId): mbedTLS writes the
 //     ticket synchronously as part of the handshake itself (no post-handshake
 //     ticket message like TLS 1.3's), at a point where the client is already
-//     authenticated via its raw public key. That public key is embedded in
-//     the ticket by mbedTLS itself (mbedtls_ssl_session_save/load), so
-//     socket.publicKey/publicKeyPEM keep working transparently after a
-//     ticket-based resume with no extra plumbing needed here.
+//     authenticated via its raw public key but the app-layer deviceID is not
+//     yet known. The ticket carries SHA-256(SPKI DER) instead; after a
+//     ticket-based resume socket.ticketKeyHash exposes it for
+//     deviceKeys.keyHash lookup. socket.publicKey/publicKeyPEM are only
+//     populated after a full handshake (from the live RPK Certificate).
 //
 // This wrapper always expects to be driven by an external demux router via
 // handleMessage(); it can also bind its own socket for standalone use/testing.

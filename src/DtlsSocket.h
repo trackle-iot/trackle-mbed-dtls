@@ -20,6 +20,7 @@ public:
 	Napi::Value Send(const Napi::CallbackInfo& info);
 	Napi::Value GetPublicKey(const Napi::CallbackInfo& info);
 	Napi::Value GetPublicKeyPEM(const Napi::CallbackInfo& info);
+	Napi::Value GetTicketKeyHash(const Napi::CallbackInfo& info);
 	Napi::Value GetOutCounter(const Napi::CallbackInfo& info);
 	Napi::Value GetCid(const Napi::CallbackInfo& info);
 	Napi::Value GetSessionReused(const Napi::CallbackInfo& info);

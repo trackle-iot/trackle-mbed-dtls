@@ -38,7 +38,8 @@ const server = dtls.createServer({
 });
 
 server.on('secureConnection', sock => {
-  // sock.publicKeyPEM, sock.cid, sock.sessionReused, sock.write(...), sock.on('data', ...)
+  // sock.publicKeyPEM (full HS), sock.ticketKeyHash (resume), sock.cid,
+  // sock.sessionReused, sock.write(...), sock.on('data', ...)
 });
 
 server.listen(5684);
@@ -54,9 +55,12 @@ server.listen(5684);
 
 ### Socket (Duplex)
 
-- `publicKey` / `publicKeyPEM`: the peer's raw public key. Stays available
-  after a ticket-based resume with no extra plumbing: mbedTLS embeds it in
-  the session ticket itself (`mbedtls_ssl_session_save`/`load`).
+- `publicKey` / `publicKeyPEM`: the peer's raw public key after a **full**
+  handshake. Empty after a ticket-based resume (RPK is not restored from
+  the ticket).
+- `ticketKeyHash`: SHA-256 of the peer's SPKI DER (Buffer, 32 bytes) after a
+  ticket-based resume; empty otherwise. Use this for `deviceKeys.keyHash`
+  lookup to resolve `deviceID`.
 - `cid`: this connection's RFC 9146 Connection ID (Buffer). Used internally
   by the server for CID-based routing when the peer's ip:port changes.
 - `sessionReused`: `true` if the completed handshake was a session-ticket
@@ -133,7 +137,8 @@ the server, the `newSession`/`resumeSession`/`lookupKey`/`renegotiate` events)
 has been removed entirely in favor of the native mechanisms above:
 
 - Session resume: native mbedTLS session tickets (fixed STEK) instead of a
-  JS-driven session cache/lookup.
+  JS-driven session cache/lookup. Tickets carry `SHA-256(SPKI DER)`; the
+  app resolves `deviceID` via `socket.ticketKeyHash` → `deviceKeys.keyHash`.
 - IP change: RFC 9146 Connection ID instead of the `IP_CHANGE_CONTENT_TYPE`
   wire hack and unilateral server-side session move.
 

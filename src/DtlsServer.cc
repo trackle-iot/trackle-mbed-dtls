@@ -5,6 +5,7 @@
 #include <sys/time.h>
 #include "mbedtls/pk.h"
 #include "mbedtls/platform.h"
+#include "mbedtls/sha256.h"
 #define mbedtls_printf     printf
 #define mbedtls_fprintf    fprintf
 
@@ -19,30 +20,31 @@
 // encrypted_state, once decrypted, has its own inner framing (all of it
 // authenticated by the same GCM tag as the outer ticket):
 //
-//   session_len(2) + session_data(session_len) + pubkey_len(2) + pubkey_der(pubkey_len)
+//   session_len(2) + session_data(session_len) + key_hash(32)
 //
 // session_data is the verbatim output of mbedtls_ssl_session_save(). It is
-// wrapped in its own explicit length instead of being appended directly to
-// pubkey_der because mbedtls_ssl_session_load() requires consuming its input
-// exactly (see ssl_session_load() in ssl_tls.c), so callers must know exactly
-// where it ends before invoking it.
+// wrapped in its own explicit length because mbedtls_ssl_session_load()
+// requires consuming its input exactly (see ssl_session_load() in ssl_tls.c).
 //
-// pubkey_der is the peer's raw public key (SPKI DER, as produced by
-// mbedtls_pk_write_pubkey_der()), added on top of what
-// mbedtls_ssl_session_save() itself serializes. This is necessary because our
-// raw-public-key fork populates session->peer_cert->pk directly without ever
-// setting session->peer_cert->raw.{p,len} (that field is only filled when
-// parsing an X.509 certificate chain), and mbedtls_ssl_session_save() decides
-// whether to serialize the peer certificate at all based on raw.len being
-// non-zero. Without this, DtlsSocket's publicKey/publicKeyPEM accessors would
-// return nothing after a ticket-based resume of a raw-public-key session.
+// key_hash is SHA-256 of the peer's SPKI DER (mbedtls_pk_write_pubkey_der).
+// mbedtls_ssl_session_save() does not serialize the RPK peer cert, so we
+// carry this compact identity for application-level resume lookup
+// (deviceKeys.keyHash).
+//
+// Transport to JS after TicketParse: with MBEDTLS_SSL_KEEP_PEER_CERTIFICATE
+// there is no peer_cert_digest field, and session->id is overwritten by
+// ssl_parse_session_ticket_ext() with the ClientHello session id. We stash
+// the 32-byte hash in a placeholder peer_cert whose raw.{p,len} holds the
+// hash and whose pk is left empty — GetPublicKey(PEM) then fail cleanly,
+// while GetTicketKeyHash reads raw. A live RPK full-handshake peer_cert
+// has pk set and raw.len == 0, so the two cases do not collide.
 static const size_t kTicketNameLen = MBED_STEK_NAME_LEN;
 static const size_t kTicketIvLen = 12;
 static const size_t kTicketLenBytes = 2;
 static const size_t kTicketTagLen = 16;
 static const size_t kTicketHeaderLen = kTicketNameLen + kTicketIvLen + kTicketLenBytes;
 static const size_t kSessionLenBytes = 2;
-static const size_t kPubKeyLenBytes = 2;
+static const size_t kKeyHashLen = 32;
 // Generous upper bound for a peer's SPKI DER: this config only enables
 // SECP256R1 (91-byte DER), but leaves headroom for other curves.
 static const size_t kMaxPeerPubKeyDerLen = 256;
@@ -170,9 +172,9 @@ DtlsServer::DtlsServer(const Napi::CallbackInfo& info) : Napi::ObjectWrap<DtlsSe
 
 	// RFC 7250 raw public keys for both directions: devices identify
 	// themselves with a bare EC public key (no X.509 chain/CA involved --
-	// trust is established out of band by the application, see
-	// GetPublicKeyPEM()/deviceId lookup on the JS side), and we don't ask
-	// devices to validate a server certificate either.
+	// trust is established out of band by the application via key hash /
+	// deviceId lookup on the JS side), and we don't ask devices to validate
+	// a server certificate either.
 	mbedtls_ssl_conf_client_certificate_types(&conf, kRawPublicKeyCertTypes);
 	mbedtls_ssl_conf_server_certificate_types(&conf, kRawPublicKeyCertTypes);
 
@@ -247,7 +249,7 @@ int DtlsServer::TicketWrite(void *p_ticket, const mbedtls_ssl_session *session,
 	}
 
 	size_t state_avail = (size_t) (end - state) - kTicketTagLen;
-	if (state_avail < kSessionLenBytes + kPubKeyLenBytes) {
+	if (state_avail < kSessionLenBytes + kKeyHashLen) {
 		return MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL;
 	}
 
@@ -256,7 +258,7 @@ int DtlsServer::TicketWrite(void *p_ticket, const mbedtls_ssl_session *session,
 
 	size_t session_len;
 	ret = mbedtls_ssl_session_save(session, session_data,
-		state_avail - kSessionLenBytes - kPubKeyLenBytes, &session_len);
+		state_avail - kSessionLenBytes - kKeyHashLen, &session_len);
 	if (ret != 0) {
 		return ret;
 	}
@@ -266,34 +268,27 @@ int DtlsServer::TicketWrite(void *p_ticket, const mbedtls_ssl_session *session,
 	session_len_bytes[0] = (unsigned char) ((session_len >> 8) & 0xFF);
 	session_len_bytes[1] = (unsigned char) (session_len & 0xFF);
 
-	// See the wire format comment above: append the peer's raw public key
-	// ourselves, since mbedtls_ssl_session_save() does not carry it for
-	// raw-public-key sessions.
-	unsigned char* pubkey_len_bytes = session_data + session_len;
-	unsigned char* pubkey_data = pubkey_len_bytes + kPubKeyLenBytes;
-	size_t pubkey_avail = (size_t) (end - pubkey_data) - kTicketTagLen;
-
-	size_t pubkey_len = 0;
+	// Append SHA-256(SPKI DER) for application resume identity lookup.
+	unsigned char* key_hash = session_data + session_len;
+	memset(key_hash, 0, kKeyHashLen);
 	if (session->peer_cert != NULL) {
 		unsigned char der_buf[kMaxPeerPubKeyDerLen];
 		mbedtls_pk_context pk = session->peer_cert->pk;
 		int der_ret = mbedtls_pk_write_pubkey_der(&pk, der_buf, sizeof(der_buf));
 		if (der_ret > 0) {
-			pubkey_len = (size_t) der_ret;
-			if (pubkey_len > pubkey_avail) {
-				return MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL;
-			}
+			size_t der_len = (size_t) der_ret;
 			// mbedtls_pk_write_pubkey_der() writes at the end of the buffer.
-			memcpy(pubkey_data, der_buf + (sizeof(der_buf) - pubkey_len), pubkey_len);
+			ret = mbedtls_sha256(der_buf + (sizeof(der_buf) - der_len), der_len,
+				key_hash, 0 /* SHA-256 */);
+			if (ret != 0) {
+				return ret;
+			}
 		}
-		// A failure here (der_ret <= 0) is not fatal for the ticket itself:
-		// we just omit the public key and fall back to a full handshake on
-		// resume if the deviceId can't be resolved from it.
+		// der_ret <= 0: leave key_hash zeroed; resume will fail app lookup
+		// and fall back to a full handshake.
 	}
-	pubkey_len_bytes[0] = (unsigned char) ((pubkey_len >> 8) & 0xFF);
-	pubkey_len_bytes[1] = (unsigned char) (pubkey_len & 0xFF);
 
-	size_t clear_len = kSessionLenBytes + session_len + kPubKeyLenBytes + pubkey_len;
+	size_t clear_len = kSessionLenBytes + session_len + kKeyHashLen;
 	if (clear_len > 0xFFFF) {
 		return MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL;
 	}
@@ -372,16 +367,15 @@ int DtlsServer::TicketParse(void *p_ticket, mbedtls_ssl_session *session,
 		return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 	}
 
-	// See the wire format comment above: session_data has its own explicit
-	// length because mbedtls_ssl_session_load() must be given exactly its
-	// own bytes, not the trailing appended public key too.
-	if (clear_len < kSessionLenBytes) {
+	// session_data has its own explicit length; trailer is a fixed 32-byte
+	// key hash (legacy tickets with variable-length pubkey DER fail here).
+	if (clear_len < kSessionLenBytes + kKeyHashLen) {
 		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
 	}
 	unsigned char* session_len_bytes = state;
 	unsigned char* session_data = session_len_bytes + kSessionLenBytes;
 	size_t session_len = ((size_t) session_len_bytes[0] << 8) | (size_t) session_len_bytes[1];
-	if (session_len > clear_len - kSessionLenBytes) {
+	if (session_len != clear_len - kSessionLenBytes - kKeyHashLen) {
 		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
 	}
 
@@ -390,38 +384,27 @@ int DtlsServer::TicketParse(void *p_ticket, mbedtls_ssl_session *session,
 		return ret;
 	}
 
-	// Restore the peer's raw public key appended by TicketWrite, if any.
-	// mbedtls_ssl_session_load() leaves session->peer_cert NULL for
-	// raw-public-key sessions (mbedtls_ssl_session_save() never wrote one),
-	// so this never clobbers a real X.509 chain that was actually restored.
-	size_t trailer_len = clear_len - kSessionLenBytes - session_len;
-	if (trailer_len >= kPubKeyLenBytes) {
-		unsigned char* pubkey_len_bytes = session_data + session_len;
-		unsigned char* pubkey_data = pubkey_len_bytes + kPubKeyLenBytes;
-		size_t pubkey_len = ((size_t) pubkey_len_bytes[0] << 8) | (size_t) pubkey_len_bytes[1];
-
-		if (pubkey_len > trailer_len - kPubKeyLenBytes) {
+	// Stash key hash in a placeholder peer_cert (see wire-format comment).
+	// Do not restore a real pk — publicKey/publicKeyPEM stay empty on resume.
+	unsigned char* key_hash = session_data + session_len;
+	if (session->peer_cert == NULL) {
+		mbedtls_x509_crt* peer_cert =
+			(mbedtls_x509_crt*) mbedtls_calloc(1, sizeof(mbedtls_x509_crt));
+		if (peer_cert == NULL) {
 			mbedtls_ssl_session_free(session);
-			return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+			return MBEDTLS_ERR_SSL_ALLOC_FAILED;
 		}
-
-		if (pubkey_len > 0 && session->peer_cert == NULL) {
-			mbedtls_x509_crt* peer_cert = (mbedtls_x509_crt*) mbedtls_calloc(1, sizeof(mbedtls_x509_crt));
-			if (peer_cert == NULL) {
-				mbedtls_ssl_session_free(session);
-				return MBEDTLS_ERR_SSL_ALLOC_FAILED;
-			}
-			mbedtls_x509_crt_init(peer_cert);
-
-			ret = mbedtls_pk_parse_public_key(&peer_cert->pk, pubkey_data, pubkey_len);
-			if (ret != 0) {
-				mbedtls_x509_crt_free(peer_cert);
-				mbedtls_free(peer_cert);
-				mbedtls_ssl_session_free(session);
-				return ret;
-			}
-			session->peer_cert = peer_cert;
+		mbedtls_x509_crt_init(peer_cert);
+		peer_cert->raw.p = (unsigned char*) mbedtls_calloc(1, kKeyHashLen);
+		if (peer_cert->raw.p == NULL) {
+			mbedtls_x509_crt_free(peer_cert);
+			mbedtls_free(peer_cert);
+			mbedtls_ssl_session_free(session);
+			return MBEDTLS_ERR_SSL_ALLOC_FAILED;
 		}
+		memcpy(peer_cert->raw.p, key_hash, kKeyHashLen);
+		peer_cert->raw.len = kKeyHashLen;
+		session->peer_cert = peer_cert;
 	}
 
 #if defined(MBEDTLS_HAVE_TIME)

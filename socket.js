@@ -3,8 +3,8 @@
 // DTLS 1.2 client socket (mbedTLS). Structurally mirrors the sibling
 // trackle-wolf-dtls DtlsSocket (DTLS 1.3/wolfSSL): same cid/sessionReused/
 // updatePeer() shape. See server.js for the remaining differences between
-// the two wrappers (cookie mechanism, sendServerCertificate, how the peer's
-// public key survives a ticket-based resume).
+// the two wrappers (cookie mechanism, sendServerCertificate, resume identity
+// via ticketKeyHash instead of ticketDeviceId).
 
 const stream = require('stream');
 
@@ -60,6 +60,13 @@ class DtlsSocket extends stream.Duplex {
 	get publicKeyPEM() {
 		return (this.mbedSocket && this.mbedSocket.publicKeyPEM) || Buffer.alloc(0);
 	}
+	// SHA-256(SPKI DER) from the session ticket on a ticket-based resume
+	// (Buffer of 32 bytes), or empty Buffer otherwise. Used by devices-server
+	// to resolve deviceID via deviceKeys.keyHash. publicKey/publicKeyPEM are
+	// empty after resume; they remain available after a full handshake.
+	get ticketKeyHash() {
+		return (this.mbedSocket && this.mbedSocket.ticketKeyHash) || Buffer.alloc(0);
+	}
 	get outCounter() {
 		return this.mbedSocket && this.mbedSocket.outCounter;
 	}
@@ -71,10 +78,8 @@ class DtlsSocket extends stream.Duplex {
 		return this.mbedSocket && this.mbedSocket.cid;
 	}
 	// True if the completed handshake was a native session-ticket resumption
-	// rather than a full handshake. The peer's raw public key (see publicKey/
-	// publicKeyPEM above) is available either way: mbedTLS embeds it in the
-	// session ticket itself (mbedtls_ssl_session_save/load), so it survives
-	// resume with no extra plumbing needed on our end.
+	// rather than a full handshake. On resume, use ticketKeyHash (not
+	// publicKeyPEM) for application identity lookup.
 	get sessionReused() {
 		return (this.mbedSocket && this.mbedSocket.sessionReused) || false;
 	}

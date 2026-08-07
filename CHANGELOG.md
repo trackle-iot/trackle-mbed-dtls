@@ -1,3 +1,11 @@
+# Unreleased
+
+* **Breaking:** session tickets carry `SHA-256(SPKI DER)` (32 bytes) instead of
+  the peer public key DER. After a ticket resume, `socket.publicKey` /
+  `socket.publicKeyPEM` are empty; use the new `socket.ticketKeyHash` for
+  application identity lookup (`deviceKeys.keyHash`). Legacy tickets fail
+  parse and force a full handshake.
+
 # 4.0.0
 
 * **Breaking:** replace the custom JS/native session-resume, IP-change and

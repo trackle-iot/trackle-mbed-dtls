@@ -25,6 +25,7 @@ Napi::Value DtlsSocket::Initialize(Napi::Env& env, Napi::Object& exports) {
 		InstanceMethod("send", &DtlsSocket::Send),
 		InstanceAccessor("publicKey", &DtlsSocket::GetPublicKey, nullptr),
 		InstanceAccessor("publicKeyPEM", &DtlsSocket::GetPublicKeyPEM, nullptr),
+		InstanceAccessor("ticketKeyHash", &DtlsSocket::GetTicketKeyHash, nullptr),
 		InstanceAccessor("outCounter", &DtlsSocket::GetOutCounter, nullptr),
 		InstanceAccessor("cid", &DtlsSocket::GetCid, nullptr),
 		InstanceAccessor("sessionReused", &DtlsSocket::GetSessionReused, nullptr),
@@ -57,7 +58,7 @@ Napi::Value DtlsSocket::ReceiveDataFromNode(const Napi::CallbackInfo& info) {
 Napi::Value DtlsSocket::GetPublicKey(const Napi::CallbackInfo& info) {
 	Napi::Env env = info.Env();
 
-	if (ssl_context.session == NULL) {
+	if (ssl_context.session == NULL || ssl_context.session->peer_cert == NULL) {
 		return env.Undefined();
 	}
 
@@ -66,7 +67,6 @@ Napi::Value DtlsSocket::GetPublicKey(const Napi::CallbackInfo& info) {
 	int ret = mbedtls_pk_write_pubkey_der(&pk, buf, KEY_BUF_LENGTH);
 
 	if (ret < 0) {
-		// TODO error?
 		return env.Undefined();
 	}
 
@@ -86,11 +86,28 @@ Napi::Value DtlsSocket::GetPublicKeyPEM(const Napi::CallbackInfo& info) {
 	int ret = mbedtls_pk_write_pubkey_pem(&pk, buf, KEY_BUF_LENGTH);
 
 	if (ret < 0) {
-		// TODO error?
 		return env.Undefined();
 	}
 
 	return Napi::Buffer<unsigned char>::Copy(env, buf, strlen((char *) buf));
+}
+
+// SHA-256(SPKI DER) stashed in peer_cert->raw by TicketParse on resume
+// (placeholder cert with empty pk). Empty after a full handshake (RPK
+// peer_cert has raw.len == 0).
+Napi::Value DtlsSocket::GetTicketKeyHash(const Napi::CallbackInfo& info) {
+	Napi::Env env = info.Env();
+
+	if (!session_reused_ ||
+			ssl_context.session == NULL ||
+			ssl_context.session->peer_cert == NULL ||
+			ssl_context.session->peer_cert->raw.p == NULL ||
+			ssl_context.session->peer_cert->raw.len != 32) {
+		return env.Undefined();
+	}
+
+	return Napi::Buffer<unsigned char>::Copy(
+		env, ssl_context.session->peer_cert->raw.p, 32);
 }
 
 Napi::Value DtlsSocket::GetOutCounter(const Napi::CallbackInfo& info) {
