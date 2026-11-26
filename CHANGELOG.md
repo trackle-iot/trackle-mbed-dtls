@@ -1,4 +1,11 @@
-# Unreleased
+# 4.1.1
+
+* Upgrade bundled mbedTLS to 3.6.8 (security fixes: TLS 1.2 ClientHello and
+  ClientKeyExchange over-reads, session load hardening, Spectre v1 side
+  channels in AES/ECC/ECDSA). Raw Public Key patch rebased unchanged.
+* Move `chai` to devDependencies.
+
+# 4.1.0
 
 * **Breaking:** session tickets carry `SHA-256(SPKI DER)` (32 bytes) instead of
   the peer public key DER. After a ticket resume, `socket.publicKey` /
