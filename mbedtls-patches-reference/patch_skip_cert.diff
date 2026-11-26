@@ -1,0 +1,130 @@
+commit 6841bd68b160ea488d97e2475f8ac48b70ca56a4
+Author: Bryce Kahle <bkahle@gmail.com>
+Date:   Mon Oct 19 13:54:53 2015 -0700
+
+    Add config options to skip sending/receiving certificates
+    
+    Squashed the following commits:
+    
+    commit 684ff375509b1d4500f0e0a14c4648702dc0a432
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Wed Oct 28 14:53:44 2015 -0700
+    
+        Add configuration option to not receive a server certificate
+    
+    commit 1f7fc07c90fb140266a03a4e7241ddf112eda33e
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Mon Oct 19 13:54:53 2015 -0700
+    
+        Add config option to send the certificate
+
+diff --git a/include/mbedtls/ssl.h b/include/mbedtls/ssl.h
+index d718cefc..6b2b2c78 100644
+--- a/include/mbedtls/ssl.h
++++ b/include/mbedtls/ssl.h
+@@ -212,6 +212,12 @@
+ #define MBEDTLS_SSL_CERT_REQ_CA_LIST_ENABLED       1
+ #define MBEDTLS_SSL_CERT_REQ_CA_LIST_DISABLED      0
+ 
++#define MBEDTLS_SSL_SEND_CERTIFICATE_DISABLED       0
++#define MBEDTLS_SSL_SEND_CERTIFICATE_ENABLED        1
++
++#define MBEDTLS_SSL_RECEIVE_CERTIFICATE_DISABLED    0
++#define MBEDTLS_SSL_RECEIVE_CERTIFICATE_ENABLED     1
++
+ /*
+  * Default range for DTLS retransmission timer value, in milliseconds.
+  * RFC 6347 4.2.4.1 says from 1 second to 60 seconds.
+@@ -1142,6 +1148,10 @@ struct mbedtls_ssl_config
+                                              *   record with unexpected CID
+                                              *   should lead to failure.    */
+ #endif /* MBEDTLS_SSL_DTLS_CONNECTION_ID */
++
++    unsigned int send_certificate : 1;
++    unsigned int receive_certificate : 1;
++
+ #if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
+     const int *server_certificate_type_list;
+     const int *client_certificate_type_list;
+@@ -3440,6 +3450,9 @@ void mbedtls_ssl_conf_renegotiation_period( mbedtls_ssl_config *conf,
+                                    const unsigned char period[8] );
+ #endif /* MBEDTLS_SSL_RENEGOTIATION */
+ 
++void mbedtls_ssl_conf_certificate_send( mbedtls_ssl_config *conf, int send_certificate );
++void mbedtls_ssl_conf_certificate_receive( mbedtls_ssl_config *conf, int receive_certificate );
++
+ /**
+  * \brief          Check if there is data already read from the
+  *                 underlying transport but not yet processed.
+diff --git a/library/ssl_tls.c b/library/ssl_tls.c
+index 32b45d95..43a3c833 100644
+--- a/library/ssl_tls.c
++++ b/library/ssl_tls.c
+@@ -2035,7 +2035,8 @@ int mbedtls_ssl_write_certificate( mbedtls_ssl_context *ssl )
+ 
+     MBEDTLS_SSL_DEBUG_MSG( 2, ( "=> write certificate" ) );
+ 
+-    if( !mbedtls_ssl_ciphersuite_uses_srv_cert( ciphersuite_info ) )
++    if( !mbedtls_ssl_ciphersuite_uses_srv_cert( ciphersuite_info ) ||
++        ssl->conf->send_certificate == MBEDTLS_SSL_SEND_CERTIFICATE_DISABLED )
+     {
+         MBEDTLS_SSL_DEBUG_MSG( 2, ( "<= skip write certificate" ) );
+         ssl->state++;
+@@ -2053,7 +2054,8 @@ int mbedtls_ssl_parse_certificate( mbedtls_ssl_context *ssl )
+ 
+     MBEDTLS_SSL_DEBUG_MSG( 2, ( "=> parse certificate" ) );
+ 
+-    if( !mbedtls_ssl_ciphersuite_uses_srv_cert( ciphersuite_info ) )
++    if( !mbedtls_ssl_ciphersuite_uses_srv_cert( ciphersuite_info ) ||
++        ssl->conf->receive_certificate == MBEDTLS_SSL_RECEIVE_CERTIFICATE_DISABLED )
+     {
+         MBEDTLS_SSL_DEBUG_MSG( 2, ( "<= skip parse certificate" ) );
+         ssl->state++;
+@@ -2076,7 +2078,8 @@ int mbedtls_ssl_write_certificate( mbedtls_ssl_context *ssl )
+ 
+     MBEDTLS_SSL_DEBUG_MSG( 2, ( "=> write certificate" ) );
+ 
+-    if( !mbedtls_ssl_ciphersuite_uses_srv_cert( ciphersuite_info ) )
++    if( !mbedtls_ssl_ciphersuite_uses_srv_cert( ciphersuite_info ) ||
++        ssl->conf->send_certificate == MBEDTLS_SSL_SEND_CERTIFICATE_DISABLED )
+     {
+         MBEDTLS_SSL_DEBUG_MSG( 2, ( "<= skip write certificate" ) );
+         ssl->state++;
+@@ -2500,8 +2503,11 @@ static int ssl_parse_certificate_coordinate( mbedtls_ssl_context *ssl,
+     const mbedtls_ssl_ciphersuite_t *ciphersuite_info =
+         ssl->handshake->ciphersuite_info;
+ 
+-    if( !mbedtls_ssl_ciphersuite_uses_srv_cert( ciphersuite_info ) )
++    if( !mbedtls_ssl_ciphersuite_uses_srv_cert( ciphersuite_info ) ||
++        ssl->conf->receive_certificate == MBEDTLS_SSL_RECEIVE_CERTIFICATE_DISABLED )
++    {
+         return( SSL_CERTIFICATE_SKIP );
++    }
+ 
+ #if defined(MBEDTLS_SSL_SRV_C)
+     if( ssl->conf->endpoint == MBEDTLS_SSL_IS_SERVER )
+@@ -4884,6 +4890,14 @@ void mbedtls_ssl_conf_session_tickets_cb( mbedtls_ssl_config *conf,
+ #endif
+ #endif /* MBEDTLS_SSL_SESSION_TICKETS */
+ 
++void mbedtls_ssl_conf_certificate_send( mbedtls_ssl_config *conf, int send_certificate ) {
++    conf->send_certificate = send_certificate;
++}
++
++void mbedtls_ssl_conf_certificate_receive( mbedtls_ssl_config *conf, int receive_certificate ) {
++    conf->receive_certificate = receive_certificate;
++}
++
+ #if defined(MBEDTLS_SSL_EXPORT_KEYS)
+ void mbedtls_ssl_conf_export_keys_cb( mbedtls_ssl_config *conf,
+         mbedtls_ssl_export_keys_t *f_export_keys,
+@@ -6967,6 +6981,9 @@ int mbedtls_ssl_config_defaults( mbedtls_ssl_config *conf,
+     memset( conf->renego_period + 2, 0xFF, 6 );
+ #endif
+ 
++    conf->send_certificate = MBEDTLS_SSL_SEND_CERTIFICATE_ENABLED;
++    conf->receive_certificate = MBEDTLS_SSL_RECEIVE_CERTIFICATE_ENABLED;
++
+ #if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
+     conf->client_certificate_type_list = ssl_preset_certificate_types;
+     conf->server_certificate_type_list = ssl_preset_certificate_types;

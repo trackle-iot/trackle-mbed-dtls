@@ -1,0 +1,1407 @@
+commit a440638c389fd048b467b5b9e66b4ae8a740d04d
+Author: Andrey Tolstoy <avtolstoy@gmail.com>
+Date:   Tue Jul 16 22:50:14 2019 +0700
+
+    Raw public key support (RFC7250)
+    
+    Squashed commit of the following:
+    
+    commit 4e7298a0e73795f271a5a591e53dbd5a3bb35817
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Mon Nov 2 10:38:40 2015 -0800
+    
+        Initialize i in mbedtls_ssl_write_certificate
+    
+    commit eb857617d1ae8770aac6c290e66f7b79173b5237
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Mon Nov 2 09:28:44 2015 -0800
+    
+        Move declarations to satisfy gcc
+    
+    commit 7df832991407e98d2ed2adabf5b6c26784f5dd19
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Fri Oct 30 17:49:21 2015 -0700
+    
+        Run scripts/generate_errors.pl
+    
+    commit 118b7872968dc69e0592a180604de311fc2ca47e
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Thu Oct 29 17:01:51 2015 -0700
+    
+        Allow configuration of supported certificate types and check intersection on server
+    
+    commit ff9f03196c3ec2cf79cf86b9879f0c99cdb9df10
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Thu Oct 29 14:45:28 2015 -0700
+    
+        Add debug messages for client/server cert type extension writing
+    
+    commit b651f92bf09d4f2a7aaf137fd31b1f7272e04113
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Thu Oct 29 13:58:24 2015 -0700
+    
+        Refactor out mbedtls_ssl_write_x509_certificate function
+    
+    commit 8f79e1e7ce212acd23924f736126a5f3e42e5153
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Thu Oct 29 11:47:02 2015 -0700
+    
+        Add missing program to gitignore
+    
+    commit 75e88dd42b6f1e773031635769e792d291575a20
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Thu Oct 29 09:59:24 2015 -0700
+    
+        Add buffer bounds checking to client/server cert type extension write functions
+    
+    commit abb5a50d494b938c2cc79e1facfee870a28ae76f
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Thu Oct 29 09:44:01 2015 -0700
+    
+        Change to runtime checks for client/server
+    
+    commit c319544ba726631ed7f7bd34ddb829ce5a4fb023
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Thu Oct 29 09:28:20 2015 -0700
+    
+        Move pk_context variable declaration to remove warning if raw public key mode not enabled
+    
+    commit 8501b296bd31320ea59af37272fb32a2ef184c2b
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Thu Oct 29 09:27:55 2015 -0700
+    
+        Remove unnecessary variable usage
+    
+    commit eec221eb5910698d47b84be9c56ff4e092c9ce7e
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Thu Oct 29 09:27:35 2015 -0700
+    
+        Style fixes
+    
+    commit e56bca358477af4db6e1d49eb0952e0c62ab9d33
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Thu Oct 29 09:15:26 2015 -0700
+    
+        rename MBEDTLS_RAW_PUBLIC_KEY_SUPPORT to MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT
+    
+    commit 9192e5e06702855ac6b21af89bece31ad3f64f51
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Wed Oct 28 13:09:14 2015 -0700
+    
+        Fix client writing of client/server certificate type extensions
+    
+    commit 8680b6f10c6e1bed0477a46b79b34209b5a495f1
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Fri Oct 9 18:02:48 2015 -0700
+    
+        Add client raw public key support
+    
+    commit fbe4439fe386285564110b5e4303064331b51dd6
+    Author: Bryce Kahle <bkahle@gmail.com>
+    Date:   Fri Oct 9 16:59:29 2015 -0700
+    
+        Add incomplete raw public key support (RFC7250)
+
+diff --git a/include/mbedtls/config.h b/include/mbedtls/config.h
+index 901e26d8..a6dbb2e1 100644
+--- a/include/mbedtls/config.h
++++ b/include/mbedtls/config.h
+@@ -2005,6 +2005,14 @@
+  */
+ #define MBEDTLS_X509_RSASSA_PSS_SUPPORT
+ 
++/**
++ * \def MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT
++ *
++ * Enable parsing and verification of raw public keys,
++ * according to RFC7250
++ */
++#define MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT
++
+ /**
+  * \def MBEDTLS_ZLIB_SUPPORT
+  *
+diff --git a/include/mbedtls/ssl.h b/include/mbedtls/ssl.h
+index 1c98a5e5..d718cefc 100644
+--- a/include/mbedtls/ssl.h
++++ b/include/mbedtls/ssl.h
+@@ -129,6 +129,7 @@
+ #define MBEDTLS_ERR_SSL_UNEXPECTED_CID                    -0x6000  /**< An encrypted DTLS-frame with an unexpected CID was received. */
+ #define MBEDTLS_ERR_SSL_VERSION_MISMATCH                  -0x5F00  /**< An operation failed due to an unexpected version or configuration. */
+ #define MBEDTLS_ERR_SSL_CRYPTO_IN_PROGRESS                -0x7000  /**< A cryptographic operation is in progress. Try again later. */
++#define MBEDTLS_ERR_SSL_NO_CERTIFICATE_TYPE_CHOSEN        -0x7FFF  /**< The server has no certificate types in common with the client */
+ 
+ /*
+  * Various constants
+@@ -388,6 +389,9 @@
+ 
+ #define MBEDTLS_TLS_EXT_ALPN                        16
+ 
++#define MBEDTLS_TLS_EXT_CLIENT_CERTIFICATE_TYPE     19
++#define MBEDTLS_TLS_EXT_SERVER_CERTIFICATE_TYPE     20
++
+ #define MBEDTLS_TLS_EXT_ENCRYPT_THEN_MAC            22 /* 0x16 */
+ #define MBEDTLS_TLS_EXT_EXTENDED_MASTER_SECRET  0x0017 /* 23 */
+ 
+@@ -402,6 +406,14 @@
+ 
+ #define MBEDTLS_TLS_EXT_RENEGOTIATION_INFO      0xFF01
+ 
++/**
++ * TLS Certificate Types
++ * See RFC 7250
++ */
++#define MBEDTLS_TLS_CERT_TYPE_NONE            -1
++#define MBEDTLS_TLS_CERT_TYPE_X509            0
++#define MBEDTLS_TLS_CERT_TYPE_RAW_PUBLIC_KEY  2
++
+ /*
+  * Size defines
+  */
+@@ -1130,6 +1142,10 @@ struct mbedtls_ssl_config
+                                              *   record with unexpected CID
+                                              *   should lead to failure.    */
+ #endif /* MBEDTLS_SSL_DTLS_CONNECTION_ID */
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++    const int *server_certificate_type_list;
++    const int *client_certificate_type_list;
++#endif
+ };
+ 
+ 
+@@ -2949,6 +2965,13 @@ void mbedtls_ssl_conf_sig_hashes( mbedtls_ssl_config *conf,
+                                   const int *hashes );
+ #endif /* MBEDTLS_KEY_EXCHANGE_WITH_CERT_ENABLED */
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++void mbedtls_ssl_conf_client_certificate_types( mbedtls_ssl_config *conf,
++                                                const int *cert_types );
++void mbedtls_ssl_conf_server_certificate_types( mbedtls_ssl_config *conf,
++                                                const int *cert_types );
++#endif /* MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT */
++
+ #if defined(MBEDTLS_X509_CRT_PARSE_C)
+ /**
+  * \brief          Set or reset the hostname to check against the received
+diff --git a/include/mbedtls/ssl_internal.h b/include/mbedtls/ssl_internal.h
+index f83d0145..5c5786d1 100644
+--- a/include/mbedtls/ssl_internal.h
++++ b/include/mbedtls/ssl_internal.h
+@@ -298,6 +298,8 @@ static inline uint32_t mbedtls_ssl_get_input_buflen( const mbedtls_ssl_context *
+  */
+ #define MBEDTLS_TLS_EXT_SUPPORTED_POINT_FORMATS_PRESENT (1 << 0)
+ #define MBEDTLS_TLS_EXT_ECJPAKE_KKPP_OK                 (1 << 1)
++#define MBEDTLS_TLS_EXT_CLIENT_CERTIFICATE_TYPE_PRESENT (1 << 2)
++#define MBEDTLS_TLS_EXT_SERVER_CERTIFICATE_TYPE_PRESENT (1 << 3)
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -521,6 +523,11 @@ struct mbedtls_ssl_handshake_params
+      * The library does not use it internally. */
+     void *user_async_ctx;
+ #endif /* MBEDTLS_SSL_ASYNC_PRIVATE */
++
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++    int client_cert_type;    /* cert types supported */
++    int server_cert_type;    /* cert types supported */
++#endif
+ };
+ 
+ typedef struct mbedtls_ssl_hs_buffer mbedtls_ssl_hs_buffer;
+@@ -980,6 +987,9 @@ int mbedtls_ssl_check_cert_usage( const mbedtls_x509_crt *cert,
+                           const mbedtls_ssl_ciphersuite_t *ciphersuite,
+                           int cert_endpoint,
+                           uint32_t *flags );
++
++int mbedtls_ssl_write_x509_certificate( mbedtls_ssl_context *ssl,
++                                        size_t *clen );
+ #endif /* MBEDTLS_X509_CRT_PARSE_C */
+ 
+ void mbedtls_ssl_write_version( int major, int minor, int transport,
+@@ -1075,6 +1085,11 @@ int mbedtls_ssl_get_key_exchange_md_tls1_2( mbedtls_ssl_context *ssl,
+ #endif /* MBEDTLS_SSL_PROTO_TLS1 || MBEDTLS_SSL_PROTO_TLS1_1 || \
+           MBEDTLS_SSL_PROTO_TLS1_2 */
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++int mbedtls_ssl_check_client_certificate_type( const mbedtls_ssl_context *ssl, int cert_type );
++int mbedtls_ssl_check_server_certificate_type( const mbedtls_ssl_context *ssl, int cert_type );
++#endif
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/library/error.c b/library/error.c
+index ee9c852b..a80961f7 100644
+--- a/library/error.c
++++ b/library/error.c
+@@ -532,6 +532,8 @@ void mbedtls_strerror( int ret, char *buf, size_t buflen )
+             mbedtls_snprintf( buf, buflen, "SSL - An operation failed due to an unexpected version or configuration" );
+         if( use_ret == -(MBEDTLS_ERR_SSL_CRYPTO_IN_PROGRESS) )
+             mbedtls_snprintf( buf, buflen, "SSL - A cryptographic operation is in progress. Try again later" );
++        if( use_ret == -(MBEDTLS_ERR_SSL_NO_CERTIFICATE_TYPE_CHOSEN) )
++            mbedtls_snprintf( buf, buflen, "SSL - The server has no certificate types in common with the client" );
+ #endif /* MBEDTLS_SSL_TLS_C */
+ 
+ #if defined(MBEDTLS_X509_USE_C) || defined(MBEDTLS_X509_CREATE_C)
+diff --git a/library/ssl_cli.c b/library/ssl_cli.c
+index 553e2b6a..f72aced1 100644
+--- a/library/ssl_cli.c
++++ b/library/ssl_cli.c
+@@ -524,6 +524,80 @@ static void ssl_write_cid_ext( mbedtls_ssl_context *ssl,
+ }
+ #endif /* MBEDTLS_SSL_DTLS_CONNECTION_ID */
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++static void ssl_write_client_certificate_ext( mbedtls_ssl_context *ssl,
++                                              unsigned char *buf,
++                                              size_t *olen )
++{
++    unsigned char *p = buf;
++    const unsigned char *end = ssl->out_msg + MBEDTLS_SSL_MAX_CONTENT_LEN;
++    unsigned char *certificate_type_list = p + 5;
++    size_t certificate_type_len = 0;
++    const int *ctype;
++
++    *olen = 0;
++
++    if ( ssl->conf->client_certificate_type_list == NULL )
++        return;
++
++    MBEDTLS_SSL_DEBUG_MSG( 3, ( "client hello, adding client_certificate_type extension" ) );
++
++    if( end - p < 7 )
++    {
++        MBEDTLS_SSL_DEBUG_MSG( 1, ( "buffer too small" ) );
++        return;
++    }
++
++    *p++ = (unsigned char)( ( MBEDTLS_TLS_EXT_CLIENT_CERTIFICATE_TYPE >> 8 ) & 0xFF );
++    *p++ = (unsigned char)( ( MBEDTLS_TLS_EXT_CLIENT_CERTIFICATE_TYPE      ) & 0xFF );
++
++    *p++ = 0x00;
++
++    for( ctype = ssl->conf->client_certificate_type_list; *ctype != MBEDTLS_TLS_CERT_TYPE_NONE; ctype++ )
++        certificate_type_list[certificate_type_len++] = (unsigned char)*ctype;
++
++    *p++ = 1 + certificate_type_len;
++    *p++ = certificate_type_len;
++    *olen = 5 + certificate_type_len;
++}
++
++static void ssl_write_server_certificate_ext( mbedtls_ssl_context *ssl,
++                                              unsigned char *buf,
++                                              size_t *olen )
++{
++    unsigned char *p = buf;
++    const unsigned char *end = ssl->out_msg + MBEDTLS_SSL_MAX_CONTENT_LEN;
++    unsigned char *certificate_type_list = p + 5;
++    size_t certificate_type_len = 0;
++    const int *ctype;
++
++    *olen = 0;
++
++    if ( ssl->conf->server_certificate_type_list == NULL )
++        return;
++
++    MBEDTLS_SSL_DEBUG_MSG( 3, ( "client hello, adding server_certificate_type extension" ) );
++
++    if( end - p < 7 )
++    {
++        MBEDTLS_SSL_DEBUG_MSG( 1, ( "buffer too small" ) );
++        return;
++    }
++
++    *p++ = (unsigned char)( ( MBEDTLS_TLS_EXT_SERVER_CERTIFICATE_TYPE >> 8 ) & 0xFF );
++    *p++ = (unsigned char)( ( MBEDTLS_TLS_EXT_SERVER_CERTIFICATE_TYPE      ) & 0xFF );
++
++    *p++ = 0x00;
++
++    for( ctype = ssl->conf->server_certificate_type_list; *ctype != MBEDTLS_TLS_CERT_TYPE_NONE; ctype++ )
++        certificate_type_list[certificate_type_len++] = (unsigned char)*ctype;
++
++    *p++ = 1 + certificate_type_len;
++    *p++ = certificate_type_len;
++    *olen = 5 + certificate_type_len;
++}
++#endif /* MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT */
++
+ #if defined(MBEDTLS_SSL_MAX_FRAGMENT_LENGTH)
+ static void ssl_write_max_fragment_length_ext( mbedtls_ssl_context *ssl,
+                                                unsigned char *buf,
+@@ -1169,6 +1243,14 @@ static int ssl_write_client_hello( mbedtls_ssl_context *ssl )
+     ext_len += olen;
+ #endif
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++    ssl_write_client_certificate_ext( ssl, p + 2 + ext_len, &olen );
++    ext_len += olen;
++
++    ssl_write_server_certificate_ext( ssl, p + 2 + ext_len, &olen );
++    ext_len += olen;
++#endif
++
+     /* olen unused if all extensions are disabled */
+     ((void) olen);
+ 
+@@ -1498,6 +1580,48 @@ static int ssl_parse_ecjpake_kkpp( mbedtls_ssl_context *ssl,
+ }
+ #endif /* MBEDTLS_KEY_EXCHANGE_ECJPAKE_ENABLED */
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++static int ssl_parse_client_cert_ext( mbedtls_ssl_context *ssl,
++                                      const unsigned char *buf,
++                                      size_t len )
++{
++    if( len != 1 )
++    {
++        MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad server hello message" ) );
++        return( MBEDTLS_ERR_SSL_BAD_HS_SERVER_HELLO );
++    }
++
++    ssl->handshake->client_cert_type = buf[0];
++
++    if( ssl->handshake->client_cert_type == MBEDTLS_TLS_CERT_TYPE_RAW_PUBLIC_KEY )
++    {
++        MBEDTLS_SSL_DEBUG_MSG( 4, ( "raw public key client certificate type selected" ) );
++    }
++
++    return 0;
++}
++
++static int ssl_parse_server_cert_ext( mbedtls_ssl_context *ssl,
++                                      const unsigned char *buf,
++                                      size_t len )
++{
++    if( len != 1 )
++    {
++        MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad server hello message" ) );
++        return( MBEDTLS_ERR_SSL_BAD_HS_SERVER_HELLO );
++    }
++
++    ssl->handshake->server_cert_type = buf[0];
++
++    if( ssl->handshake->server_cert_type == MBEDTLS_TLS_CERT_TYPE_RAW_PUBLIC_KEY )
++    {
++        MBEDTLS_SSL_DEBUG_MSG( 4, ( "raw public key server certificate type selected" ) );
++    }
++
++    return 0;
++}
++#endif /* MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT */
++
+ #if defined(MBEDTLS_SSL_ALPN)
+ static int ssl_parse_alpn_ext( mbedtls_ssl_context *ssl,
+                                const unsigned char *buf, size_t len )
+@@ -2106,6 +2230,24 @@ static int ssl_parse_server_hello( mbedtls_ssl_context *ssl )
+             break;
+ #endif /* MBEDTLS_SSL_ALPN */
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++        case MBEDTLS_TLS_EXT_CLIENT_CERTIFICATE_TYPE:
++            MBEDTLS_SSL_DEBUG_MSG( 3, ( "found client certificate type extension" ) );
++
++            ret = ssl_parse_client_cert_ext( ssl, ext + 4, ext_size );
++            if( ret != 0 )
++                return( ret );
++            break;
++
++        case MBEDTLS_TLS_EXT_SERVER_CERTIFICATE_TYPE:
++            MBEDTLS_SSL_DEBUG_MSG( 3, ( "found server certificate type extension" ) );
++
++            ret = ssl_parse_server_cert_ext( ssl, ext + 4, ext_size );
++            if( ret != 0 )
++                return( ret );
++            break;
++#endif /* MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT */
++
+         default:
+             MBEDTLS_SSL_DEBUG_MSG( 3, ( "unknown extension found: %d (ignoring)",
+                            ext_id ) );
+diff --git a/library/ssl_srv.c b/library/ssl_srv.c
+index 006bc69c..4b111884 100644
+--- a/library/ssl_srv.c
++++ b/library/ssl_srv.c
+@@ -457,6 +457,76 @@ static int ssl_parse_ecjpake_kkpp( mbedtls_ssl_context *ssl,
+ }
+ #endif /* MBEDTLS_KEY_EXCHANGE_ECJPAKE_ENABLED */
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++static int ssl_parse_client_cert_ext( mbedtls_ssl_context *ssl,
++                                      const unsigned char *buf,
++                                      size_t len )
++{
++    size_t list_size;
++    const unsigned char *p;
++
++    list_size = buf[0];
++    if( list_size + 1 != len )
++    {
++        MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad client hello message" ) );
++        return( MBEDTLS_ERR_SSL_BAD_HS_CLIENT_HELLO );
++    }
++
++    p = buf + 1;
++    while( list_size > 0 )
++    {
++        if ( mbedtls_ssl_check_client_certificate_type( ssl, p[0] ) == 0 )
++        {
++            ssl->handshake->client_cert_type = p[0];
++            MBEDTLS_SSL_DEBUG_MSG( 4, ( "%d client certificate type selected", p[0] ) );
++            return( 0 );
++        }
++
++        list_size--;
++        p++;
++    }
++
++    mbedtls_ssl_send_alert_message( ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL,
++                                     MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT );
++
++    return( MBEDTLS_ERR_SSL_NO_CERTIFICATE_TYPE_CHOSEN );
++}
++
++static int ssl_parse_server_cert_ext( mbedtls_ssl_context *ssl,
++                                      const unsigned char *buf,
++                                      size_t len )
++{
++    size_t list_size;
++    const unsigned char *p;
++
++    list_size = buf[0];
++    if( list_size + 1 != len )
++    {
++        MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad client hello message" ) );
++        return( MBEDTLS_ERR_SSL_BAD_HS_CLIENT_HELLO );
++    }
++
++    p = buf + 1;
++    while( list_size > 0 )
++    {
++        if( mbedtls_ssl_check_server_certificate_type( ssl, p[0] ) == 0 )
++        {
++            ssl->handshake->server_cert_type = p[0];
++            MBEDTLS_SSL_DEBUG_MSG( 4, ( "%d server certificate type selected", p[0] ) );
++            return( 0 );
++        }
++
++        list_size--;
++        p++;
++    }
++
++    mbedtls_ssl_send_alert_message( ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL,
++                                     MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT );
++
++    return( MBEDTLS_ERR_SSL_NO_CERTIFICATE_TYPE_CHOSEN );
++}
++#endif /* MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT */
++
+ #if defined(MBEDTLS_SSL_MAX_FRAGMENT_LENGTH)
+ static int ssl_parse_max_fragment_length_ext( mbedtls_ssl_context *ssl,
+                                               const unsigned char *buf,
+@@ -1947,6 +2017,26 @@ read_record_header:
+                 break;
+ #endif /* MBEDTLS_SSL_SESSION_TICKETS */
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++            case MBEDTLS_TLS_EXT_CLIENT_CERTIFICATE_TYPE:
++                MBEDTLS_SSL_DEBUG_MSG( 3, ( "found client certificate type extension" ) );
++                ssl->handshake->cli_exts |= MBEDTLS_TLS_EXT_CLIENT_CERTIFICATE_TYPE_PRESENT;
++
++                ret = ssl_parse_client_cert_ext( ssl, ext + 4, ext_size );
++                if( ret != 0 )
++                    return( ret );
++                break;
++
++            case MBEDTLS_TLS_EXT_SERVER_CERTIFICATE_TYPE:
++                MBEDTLS_SSL_DEBUG_MSG( 3, ( "found server certificate type extension" ) );
++                ssl->handshake->cli_exts |= MBEDTLS_TLS_EXT_SERVER_CERTIFICATE_TYPE_PRESENT;
++
++                ret = ssl_parse_server_cert_ext( ssl, ext + 4, ext_size );
++                if( ret != 0 )
++                    return( ret );
++                break;
++#endif /* MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT */
++
+             default:
+                 MBEDTLS_SSL_DEBUG_MSG( 3, ( "unknown extension found: %d (ignoring)",
+                                ext_id ) );
+@@ -2469,6 +2559,72 @@ static void ssl_write_ecjpake_kkpp_ext( mbedtls_ssl_context *ssl,
+ }
+ #endif /* MBEDTLS_KEY_EXCHANGE_ECJPAKE_ENABLED */
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++static void ssl_write_client_certificate_ext( mbedtls_ssl_context *ssl,
++                                              unsigned char *buf,
++                                              size_t *olen )
++{
++    unsigned char *p = buf;
++    const unsigned char *end = ssl->out_msg + MBEDTLS_SSL_MAX_CONTENT_LEN;
++
++    *olen = 0;
++
++    if( ( ssl->handshake->cli_exts &
++          MBEDTLS_TLS_EXT_CLIENT_CERTIFICATE_TYPE_PRESENT ) == 0 )
++        return;
++
++    MBEDTLS_SSL_DEBUG_MSG( 3, ( "server hello, client certificate type extension" ) );
++
++    if( end - p < 5 )
++    {
++        MBEDTLS_SSL_DEBUG_MSG( 1, ( "buffer too small" ) );
++        return;
++    }
++
++    *p++ = (unsigned char)( ( MBEDTLS_TLS_EXT_CLIENT_CERTIFICATE_TYPE >> 8 ) & 0xFF );
++    *p++ = (unsigned char)( ( MBEDTLS_TLS_EXT_CLIENT_CERTIFICATE_TYPE      ) & 0xFF );
++
++    *p++ = 0x00;
++    *p++ = 1;
++
++    *p++ = ssl->handshake->client_cert_type;
++
++    *olen = 5;
++}
++
++static void ssl_write_server_certificate_ext( mbedtls_ssl_context *ssl,
++                                              unsigned char *buf,
++                                              size_t *olen )
++{
++    unsigned char *p = buf;
++    const unsigned char *end = ssl->out_msg + MBEDTLS_SSL_MAX_CONTENT_LEN;
++
++    *olen = 0;
++
++    if( ( ssl->handshake->cli_exts &
++          MBEDTLS_TLS_EXT_SERVER_CERTIFICATE_TYPE_PRESENT ) == 0 )
++        return;
++
++    MBEDTLS_SSL_DEBUG_MSG( 3, ( "server hello, server certificate type extension" ) );
++
++    if( end - p < 5 )
++    {
++        MBEDTLS_SSL_DEBUG_MSG( 1, ( "buffer too small" ) );
++        return;
++    }
++
++    *p++ = (unsigned char)( ( MBEDTLS_TLS_EXT_SERVER_CERTIFICATE_TYPE >> 8 ) & 0xFF );
++    *p++ = (unsigned char)( ( MBEDTLS_TLS_EXT_SERVER_CERTIFICATE_TYPE      ) & 0xFF );
++
++    *p++ = 0x00;
++    *p++ = 1;
++
++    *p++ = ssl->handshake->server_cert_type;
++
++    *olen = 5;
++}
++#endif /* MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT */
++
+ #if defined(MBEDTLS_SSL_ALPN )
+ static void ssl_write_alpn_ext( mbedtls_ssl_context *ssl,
+                                 unsigned char *buf, size_t *olen )
+@@ -2793,6 +2949,14 @@ static int ssl_write_server_hello( mbedtls_ssl_context *ssl )
+     ext_len += olen;
+ #endif
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++    ssl_write_client_certificate_ext( ssl, p + 2 + ext_len, &olen );
++    ext_len += olen;
++
++    ssl_write_server_certificate_ext( ssl, p + 2 + ext_len, &olen );
++    ext_len += olen;
++#endif
++
+     MBEDTLS_SSL_DEBUG_MSG( 3, ( "server hello, total extension length: %d", ext_len ) );
+ 
+     if( ext_len > 0 )
+diff --git a/library/ssl_tls.c b/library/ssl_tls.c
+index d0adfd95..32b45d95 100644
+--- a/library/ssl_tls.c
++++ b/library/ssl_tls.c
+@@ -2070,8 +2070,7 @@ int mbedtls_ssl_parse_certificate( mbedtls_ssl_context *ssl )
+ int mbedtls_ssl_write_certificate( mbedtls_ssl_context *ssl )
+ {
+     int ret = MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE;
+-    size_t i, n;
+-    const mbedtls_x509_crt *crt;
++    size_t i = 0;
+     const mbedtls_ssl_ciphersuite_t *ciphersuite_info =
+         ssl->handshake->ciphersuite_info;
+ 
+@@ -2124,36 +2123,38 @@ int mbedtls_ssl_write_certificate( mbedtls_ssl_context *ssl )
+     }
+ #endif
+ 
+-    MBEDTLS_SSL_DEBUG_CRT( 3, "own certificate", mbedtls_ssl_own_cert( ssl ) );
+-
+-    /*
+-     *     0  .  0    handshake type
+-     *     1  .  3    handshake length
+-     *     4  .  6    length of all certs
+-     *     7  .  9    length of cert. 1
+-     *    10  . n-1   peer certificate
+-     *     n  . n+2   length of cert. 2
+-     *    n+3 . ...   upper level cert, etc.
+-     */
+-    i = 7;
+-    crt = mbedtls_ssl_own_cert( ssl );
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++    if( ( ssl->conf->endpoint == MBEDTLS_SSL_IS_SERVER &&
++          ssl->handshake->server_cert_type == MBEDTLS_TLS_CERT_TYPE_RAW_PUBLIC_KEY ) ||
++        ( ssl->conf->endpoint == MBEDTLS_SSL_IS_CLIENT &&
++          ssl->handshake->client_cert_type == MBEDTLS_TLS_CERT_TYPE_RAW_PUBLIC_KEY ) )
++    {
++        mbedtls_pk_context *key;
++        size_t n;
++        unsigned char keybuf[512];
++        key = mbedtls_ssl_own_key( ssl );
++        i = 7;
++        n = mbedtls_pk_write_pubkey_der( key, keybuf, 512 );
++        memcpy(ssl->out_msg + i, keybuf + 512 - n, n);
++        MBEDTLS_SSL_DEBUG_BUF( 3, ( "own raw public key" ), ssl->out_msg + i, n );
++        i += n;
++    }
+ 
+-    while( crt != NULL )
++    if( ( ssl->conf->endpoint == MBEDTLS_SSL_IS_SERVER &&
++          ssl->handshake->server_cert_type == MBEDTLS_TLS_CERT_TYPE_X509 ) ||
++        ( ssl->conf->endpoint == MBEDTLS_SSL_IS_CLIENT &&
++          ssl->handshake->client_cert_type == MBEDTLS_TLS_CERT_TYPE_X509 ) )
++#endif /* MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT */
+     {
+-        n = crt->raw.len;
+-        if( n > MBEDTLS_SSL_OUT_CONTENT_LEN - 3 - i )
++        size_t clen = 0;
++        MBEDTLS_SSL_DEBUG_CRT( 3, "own certificate", mbedtls_ssl_own_cert( ssl ) );
++
++        if( ( ret = mbedtls_ssl_write_x509_certificate( ssl, &clen ) ) != 0)
+         {
+-            MBEDTLS_SSL_DEBUG_MSG( 1, ( "certificate too large, %d > %d",
+-                           i + 3 + n, MBEDTLS_SSL_OUT_CONTENT_LEN ) );
+-            return( MBEDTLS_ERR_SSL_CERTIFICATE_TOO_LARGE );
++            MBEDTLS_SSL_DEBUG_RET( 1, "mbedtls_ssl_write_x509_certificate", ret );
++            return( ret );
+         }
+-
+-        ssl->out_msg[i    ] = (unsigned char)( n >> 16 );
+-        ssl->out_msg[i + 1] = (unsigned char)( n >>  8 );
+-        ssl->out_msg[i + 2] = (unsigned char)( n       );
+-
+-        i += 3; memcpy( ssl->out_msg + i, crt->raw.p, n );
+-        i += n; crt = crt->next;
++        i = clen;
+     }
+ 
+     ssl->out_msg[4]  = (unsigned char)( ( i - 7 ) >> 16 );
+@@ -2181,6 +2182,45 @@ write_msg:
+     return( ret );
+ }
+ 
++int mbedtls_ssl_write_x509_certificate( mbedtls_ssl_context *ssl,
++                                        size_t *clen )
++{
++    size_t n = 0, i = 7;
++    const mbedtls_x509_crt *crt;
++    /*
++     *     0  .  0    handshake type
++     *     1  .  3    handshake length
++     *     4  .  6    length of all certs
++     *     7  .  9    length of cert. 1
++     *    10  . n-1   peer certificate
++     *     n  . n+2   length of cert. 2
++     *    n+3 . ...   upper level cert, etc.
++     */
++    crt = mbedtls_ssl_own_cert( ssl );
++    *clen = 0;
++
++    while( crt != NULL )
++    {
++        n = crt->raw.len;
++        if( n > MBEDTLS_SSL_MAX_CONTENT_LEN - 3 - i )
++        {
++            MBEDTLS_SSL_DEBUG_MSG( 1, ( "certificate too large, %d > %d",
++                           i + 3 + n, MBEDTLS_SSL_MAX_CONTENT_LEN ) );
++            return( MBEDTLS_ERR_SSL_CERTIFICATE_TOO_LARGE );
++        }
++
++        ssl->out_msg[i    ] = (unsigned char)( n >> 16 );
++        ssl->out_msg[i + 1] = (unsigned char)( n >>  8 );
++        ssl->out_msg[i + 2] = (unsigned char)( n       );
++
++        i += 3; memcpy( ssl->out_msg + i, crt->raw.p, n );
++        i += n; crt = crt->next;
++    }
++
++    *clen = i;
++    return( 0 );
++}
++
+ #if defined(MBEDTLS_SSL_RENEGOTIATION) && defined(MBEDTLS_SSL_CLI_C)
+ 
+ #if defined(MBEDTLS_SSL_KEEP_PEER_CERTIFICATE)
+@@ -2276,108 +2316,131 @@ static int ssl_parse_certificate_chain( mbedtls_ssl_context *ssl,
+         return( MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE );
+     }
+ 
+-    /* Make &ssl->in_msg[i] point to the beginning of the CRT chain. */
+-    i += 3;
+-
+-    /* Iterate through and parse the CRTs in the provided chain. */
+-    while( i < ssl->in_hslen )
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++    if( ( ssl->conf->endpoint == MBEDTLS_SSL_IS_SERVER &&
++          ssl->handshake->client_cert_type == MBEDTLS_TLS_CERT_TYPE_RAW_PUBLIC_KEY ) ||
++        ( ssl->conf->endpoint == MBEDTLS_SSL_IS_CLIENT &&
++          ssl->handshake->server_cert_type == MBEDTLS_TLS_CERT_TYPE_RAW_PUBLIC_KEY ) )
+     {
+-        /* Check that there's room for the next CRT's length fields. */
+-        if ( i + 3 > ssl->in_hslen ) {
+-            MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad certificate message" ) );
+-            mbedtls_ssl_send_alert_message( ssl,
+-                              MBEDTLS_SSL_ALERT_LEVEL_FATAL,
+-                              MBEDTLS_SSL_ALERT_MSG_DECODE_ERROR );
+-            return( MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE );
+-        }
+-        /* In theory, the CRT can be up to 2**24 Bytes, but we don't support
+-         * anything beyond 2**16 ~ 64K. */
+-        if( ssl->in_msg[i] != 0 )
+-        {
+-            MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad certificate message" ) );
+-            mbedtls_ssl_send_alert_message( ssl,
+-                            MBEDTLS_SSL_ALERT_LEVEL_FATAL,
+-                            MBEDTLS_SSL_ALERT_MSG_DECODE_ERROR );
+-            return( MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE );
+-        }
+-
+-        /* Read length of the next CRT in the chain. */
+-        n = ( (unsigned int) ssl->in_msg[i + 1] << 8 )
++        n = ( (unsigned int) ssl->in_msg[i    ] << 16 )
++            | (unsigned int) ssl->in_msg[i + 1] << 8
+             | (unsigned int) ssl->in_msg[i + 2];
++
+         i += 3;
++        mbedtls_pk_parse_public_key( &chain->pk, ssl->in_msg + i, n);
++        MBEDTLS_SSL_DEBUG_BUF( 3, "peer raw public key", ssl->in_msg + i, n );
++        i += n;
++    }
+ 
+-        if( n < 128 || i + n > ssl->in_hslen )
+-        {
+-            MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad certificate message" ) );
+-            mbedtls_ssl_send_alert_message( ssl,
+-                                 MBEDTLS_SSL_ALERT_LEVEL_FATAL,
+-                                 MBEDTLS_SSL_ALERT_MSG_DECODE_ERROR );
+-            return( MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE );
+-        }
++    if( ( ssl->conf->endpoint == MBEDTLS_SSL_IS_SERVER &&
++          ssl->handshake->client_cert_type == MBEDTLS_TLS_CERT_TYPE_X509 ) ||
++        ( ssl->conf->endpoint == MBEDTLS_SSL_IS_CLIENT &&
++          ssl->handshake->server_cert_type == MBEDTLS_TLS_CERT_TYPE_X509 ) )
++#endif /* MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT */
++    {
++        /* Make &ssl->in_msg[i] point to the beginning of the CRT chain. */
++        i += 3;
+ 
+-        /* Check if we're handling the first CRT in the chain. */
+-#if defined(MBEDTLS_SSL_RENEGOTIATION) && defined(MBEDTLS_SSL_CLI_C)
+-        if( crt_cnt++ == 0 &&
+-            ssl->conf->endpoint == MBEDTLS_SSL_IS_CLIENT &&
+-            ssl->renego_status == MBEDTLS_SSL_RENEGOTIATION_IN_PROGRESS )
++        /* Iterate through and parse the CRTs in the provided chain. */
++        while( i < ssl->in_hslen )
+         {
+-            /* During client-side renegotiation, check that the server's
+-             * end-CRTs hasn't changed compared to the initial handshake,
+-             * mitigating the triple handshake attack. On success, reuse
+-             * the original end-CRT instead of parsing it again. */
+-            MBEDTLS_SSL_DEBUG_MSG( 3, ( "Check that peer CRT hasn't changed during renegotiation" ) );
+-            if( ssl_check_peer_crt_unchanged( ssl,
+-                                              &ssl->in_msg[i],
+-                                              n ) != 0 )
++            /* Check that there's room for the next CRT's length fields. */
++            if ( i + 3 > ssl->in_hslen ) {
++                MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad certificate message" ) );
++                mbedtls_ssl_send_alert_message( ssl,
++                                  MBEDTLS_SSL_ALERT_LEVEL_FATAL,
++                                  MBEDTLS_SSL_ALERT_MSG_DECODE_ERROR );
++                return( MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE );
++            }
++            /* In theory, the CRT can be up to 2**24 Bytes, but we don't support
++             * anything beyond 2**16 ~ 64K. */
++            if( ssl->in_msg[i] != 0 )
+             {
+-                MBEDTLS_SSL_DEBUG_MSG( 1, ( "new server cert during renegotiation" ) );
++                MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad certificate message" ) );
+                 mbedtls_ssl_send_alert_message( ssl,
+-                                                MBEDTLS_SSL_ALERT_LEVEL_FATAL,
+-                                                MBEDTLS_SSL_ALERT_MSG_ACCESS_DENIED );
++                                MBEDTLS_SSL_ALERT_LEVEL_FATAL,
++                                MBEDTLS_SSL_ALERT_MSG_DECODE_ERROR );
+                 return( MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE );
+             }
+ 
+-            /* Now we can safely free the original chain. */
+-            ssl_clear_peer_cert( ssl->session );
+-        }
++            /* Read length of the next CRT in the chain. */
++            n = ( (unsigned int) ssl->in_msg[i + 1] << 8 )
++                | (unsigned int) ssl->in_msg[i + 2];
++            i += 3;
++
++            if( n < 128 || i + n > ssl->in_hslen )
++            {
++                MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad certificate message" ) );
++                mbedtls_ssl_send_alert_message( ssl,
++                                     MBEDTLS_SSL_ALERT_LEVEL_FATAL,
++                                     MBEDTLS_SSL_ALERT_MSG_DECODE_ERROR );
++                return( MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE );
++            }
++
++            /* Check if we're handling the first CRT in the chain. */
++#if defined(MBEDTLS_SSL_RENEGOTIATION) && defined(MBEDTLS_SSL_CLI_C)
++            if( crt_cnt++ == 0 &&
++                ssl->conf->endpoint == MBEDTLS_SSL_IS_CLIENT &&
++                ssl->renego_status == MBEDTLS_SSL_RENEGOTIATION_IN_PROGRESS )
++            {
++                /* During client-side renegotiation, check that the server's
++                 * end-CRTs hasn't changed compared to the initial handshake,
++                 * mitigating the triple handshake attack. On success, reuse
++                 * the original end-CRT instead of parsing it again. */
++                MBEDTLS_SSL_DEBUG_MSG( 3, ( "Check that peer CRT hasn't changed during renegotiation" ) );
++                if( ssl_check_peer_crt_unchanged( ssl,
++                                                  &ssl->in_msg[i],
++                                                  n ) != 0 )
++                {
++                    MBEDTLS_SSL_DEBUG_MSG( 1, ( "new server cert during renegotiation" ) );
++                    mbedtls_ssl_send_alert_message( ssl,
++                                                    MBEDTLS_SSL_ALERT_LEVEL_FATAL,
++                                                    MBEDTLS_SSL_ALERT_MSG_ACCESS_DENIED );
++                    return( MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE );
++                }
++
++                /* Now we can safely free the original chain. */
++                ssl_clear_peer_cert( ssl->session );
++            }
+ #endif /* MBEDTLS_SSL_RENEGOTIATION && MBEDTLS_SSL_CLI_C */
+ 
+-        /* Parse the next certificate in the chain. */
++            /* Parse the next certificate in the chain. */
+ #if defined(MBEDTLS_SSL_KEEP_PEER_CERTIFICATE)
+-        ret = mbedtls_x509_crt_parse_der( chain, ssl->in_msg + i, n );
++            ret = mbedtls_x509_crt_parse_der( chain, ssl->in_msg + i, n );
+ #else
+-        /* If we don't need to store the CRT chain permanently, parse
+-         * it in-place from the input buffer instead of making a copy. */
+-        ret = mbedtls_x509_crt_parse_der_nocopy( chain, ssl->in_msg + i, n );
++            /* If we don't need to store the CRT chain permanently, parse
++             * it in-place from the input buffer instead of making a copy. */
++            ret = mbedtls_x509_crt_parse_der_nocopy( chain, ssl->in_msg + i, n );
+ #endif /* MBEDTLS_SSL_KEEP_PEER_CERTIFICATE */
+-        switch( ret )
+-        {
+-            case 0: /*ok*/
+-            case MBEDTLS_ERR_X509_UNKNOWN_SIG_ALG + MBEDTLS_ERR_OID_NOT_FOUND:
+-                /* Ignore certificate with an unknown algorithm: maybe a
+-                   prior certificate was already trusted. */
+-                break;
++            switch( ret )
++            {
++                case 0: /*ok*/
++                case MBEDTLS_ERR_X509_UNKNOWN_SIG_ALG + MBEDTLS_ERR_OID_NOT_FOUND:
++                    /* Ignore certificate with an unknown algorithm: maybe a
++                       prior certificate was already trusted. */
++                    break;
+ 
+-            case MBEDTLS_ERR_X509_ALLOC_FAILED:
+-                alert = MBEDTLS_SSL_ALERT_MSG_INTERNAL_ERROR;
+-                goto crt_parse_der_failed;
++                case MBEDTLS_ERR_X509_ALLOC_FAILED:
++                    alert = MBEDTLS_SSL_ALERT_MSG_INTERNAL_ERROR;
++                    goto crt_parse_der_failed;
+ 
+-            case MBEDTLS_ERR_X509_UNKNOWN_VERSION:
+-                alert = MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT;
+-                goto crt_parse_der_failed;
++                case MBEDTLS_ERR_X509_UNKNOWN_VERSION:
++                    alert = MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT;
++                    goto crt_parse_der_failed;
+ 
+-            default:
+-                alert = MBEDTLS_SSL_ALERT_MSG_BAD_CERT;
+-            crt_parse_der_failed:
+-                mbedtls_ssl_send_alert_message( ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL, alert );
+-                MBEDTLS_SSL_DEBUG_RET( 1, " mbedtls_x509_crt_parse_der", ret );
+-                return( ret );
++                default:
++                    alert = MBEDTLS_SSL_ALERT_MSG_BAD_CERT;
++                crt_parse_der_failed:
++                    mbedtls_ssl_send_alert_message( ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL, alert );
++                    MBEDTLS_SSL_DEBUG_RET( 1, " mbedtls_x509_crt_parse_der", ret );
++                    return( ret );
++            }
++
++            i += n;
+         }
+ 
+-        i += n;
++        MBEDTLS_SSL_DEBUG_CRT( 3, "peer certificate", chain );
+     }
+-
+-    MBEDTLS_SSL_DEBUG_CRT( 3, "peer certificate", chain );
+     return( 0 );
+ }
+ 
+@@ -2476,173 +2539,181 @@ static int ssl_parse_certificate_verify( mbedtls_ssl_context *ssl,
+     if( authmode == MBEDTLS_SSL_VERIFY_NONE )
+         return( 0 );
+ 
+-    if( ssl->f_vrfy != NULL )
+-    {
+-        MBEDTLS_SSL_DEBUG_MSG( 3, ( "Use context-specific verification callback" ) );
+-        f_vrfy = ssl->f_vrfy;
+-        p_vrfy = ssl->p_vrfy;
+-    }
+-    else
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++    if( ( ssl->conf->endpoint == MBEDTLS_SSL_IS_SERVER &&
++          ssl->handshake->client_cert_type == MBEDTLS_TLS_CERT_TYPE_X509 ) ||
++        ( ssl->conf->endpoint == MBEDTLS_SSL_IS_CLIENT &&
++          ssl->handshake->server_cert_type == MBEDTLS_TLS_CERT_TYPE_X509 ) )
++#endif
+     {
+-        MBEDTLS_SSL_DEBUG_MSG( 3, ( "Use configuration-specific verification callback" ) );
+-        f_vrfy = ssl->conf->f_vrfy;
+-        p_vrfy = ssl->conf->p_vrfy;
+-    }
++        if( ssl->f_vrfy != NULL )
++        {
++            MBEDTLS_SSL_DEBUG_MSG( 3, ( "Use context-specific verification callback" ) );
++            f_vrfy = ssl->f_vrfy;
++            p_vrfy = ssl->p_vrfy;
++        }
++        else
++        {
++            MBEDTLS_SSL_DEBUG_MSG( 3, ( "Use configuration-specific verification callback" ) );
++            f_vrfy = ssl->conf->f_vrfy;
++            p_vrfy = ssl->conf->p_vrfy;
++        }
+ 
+-    /*
+-     * Main check: verify certificate
+-     */
++        /*
++         * Main check: verify certificate
++         */
+ #if defined(MBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK)
+-    if( ssl->conf->f_ca_cb != NULL )
+-    {
+-        ((void) rs_ctx);
+-        have_ca_chain = 1;
++        if( ssl->conf->f_ca_cb != NULL )
++        {
++            ((void) rs_ctx);
++            have_ca_chain = 1;
+ 
+-        MBEDTLS_SSL_DEBUG_MSG( 3, ( "use CA callback for X.509 CRT verification" ) );
+-        ret = mbedtls_x509_crt_verify_with_ca_cb(
+-            chain,
+-            ssl->conf->f_ca_cb,
+-            ssl->conf->p_ca_cb,
+-            ssl->conf->cert_profile,
+-            ssl->hostname,
+-            &ssl->session_negotiate->verify_result,
+-            f_vrfy, p_vrfy );
+-    }
+-    else
++            MBEDTLS_SSL_DEBUG_MSG( 3, ( "use CA callback for X.509 CRT verification" ) );
++            ret = mbedtls_x509_crt_verify_with_ca_cb(
++                chain,
++                ssl->conf->f_ca_cb,
++                ssl->conf->p_ca_cb,
++                ssl->conf->cert_profile,
++                ssl->hostname,
++                &ssl->session_negotiate->verify_result,
++                f_vrfy, p_vrfy );
++        }
++        else
+ #endif /* MBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK */
+-    {
+-        mbedtls_x509_crt *ca_chain;
+-        mbedtls_x509_crl *ca_crl;
++        {
++            mbedtls_x509_crt *ca_chain;
++            mbedtls_x509_crl *ca_crl;
+ 
+ #if defined(MBEDTLS_SSL_SERVER_NAME_INDICATION)
+-        if( ssl->handshake->sni_ca_chain != NULL )
+-        {
+-            ca_chain = ssl->handshake->sni_ca_chain;
+-            ca_crl   = ssl->handshake->sni_ca_crl;
+-        }
+-        else
++            if( ssl->handshake->sni_ca_chain != NULL )
++            {
++                ca_chain = ssl->handshake->sni_ca_chain;
++                ca_crl   = ssl->handshake->sni_ca_crl;
++            }
++            else
+ #endif
+-        {
+-            ca_chain = ssl->conf->ca_chain;
+-            ca_crl   = ssl->conf->ca_crl;
+-        }
++            {
++                ca_chain = ssl->conf->ca_chain;
++                ca_crl   = ssl->conf->ca_crl;
++            }
+ 
+-        if( ca_chain != NULL )
+-            have_ca_chain = 1;
++            if( ca_chain != NULL )
++                have_ca_chain = 1;
+ 
+-        ret = mbedtls_x509_crt_verify_restartable(
+-            chain,
+-            ca_chain, ca_crl,
+-            ssl->conf->cert_profile,
+-            ssl->hostname,
+-            &ssl->session_negotiate->verify_result,
+-            f_vrfy, p_vrfy, rs_ctx );
+-    }
++            ret = mbedtls_x509_crt_verify_restartable(
++                chain,
++                ca_chain, ca_crl,
++                ssl->conf->cert_profile,
++                ssl->hostname,
++                &ssl->session_negotiate->verify_result,
++                f_vrfy, p_vrfy, rs_ctx );
++        }
+ 
+-    if( ret != 0 )
+-    {
+-        MBEDTLS_SSL_DEBUG_RET( 1, "x509_verify_cert", ret );
+-    }
++        if( ret != 0 )
++        {
++            MBEDTLS_SSL_DEBUG_RET( 1, "x509_verify_cert", ret );
++        }
+ 
+ #if defined(MBEDTLS_SSL_ECP_RESTARTABLE_ENABLED)
+-    if( ret == MBEDTLS_ERR_ECP_IN_PROGRESS )
+-        return( MBEDTLS_ERR_SSL_CRYPTO_IN_PROGRESS );
++        if( ret == MBEDTLS_ERR_ECP_IN_PROGRESS )
++            return( MBEDTLS_ERR_SSL_CRYPTO_IN_PROGRESS );
+ #endif
+ 
+-    /*
+-     * Secondary checks: always done, but change 'ret' only if it was 0
+-     */
++        /*
++         * Secondary checks: always done, but change 'ret' only if it was 0
++         */
+ 
+ #if defined(MBEDTLS_ECP_C)
+-    {
+-        const mbedtls_pk_context *pk = &chain->pk;
+-
+-        /* If certificate uses an EC key, make sure the curve is OK */
+-        if( mbedtls_pk_can_do( pk, MBEDTLS_PK_ECKEY ) &&
+-            mbedtls_ssl_check_curve( ssl, mbedtls_pk_ec( *pk )->grp.id ) != 0 )
+         {
+-            ssl->session_negotiate->verify_result |= MBEDTLS_X509_BADCERT_BAD_KEY;
++            const mbedtls_pk_context *pk = &chain->pk;
+ 
+-            MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad certificate (EC key curve)" ) );
+-            if( ret == 0 )
+-                ret = MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE;
++            /* If certificate uses an EC key, make sure the curve is OK */
++            if( mbedtls_pk_can_do( pk, MBEDTLS_PK_ECKEY ) &&
++                mbedtls_ssl_check_curve( ssl, mbedtls_pk_ec( *pk )->grp.id ) != 0 )
++            {
++                ssl->session_negotiate->verify_result |= MBEDTLS_X509_BADCERT_BAD_KEY;
++
++                MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad certificate (EC key curve)" ) );
++                if( ret == 0 )
++                    ret = MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE;
++            }
+         }
+-    }
+ #endif /* MBEDTLS_ECP_C */
+ 
+-    if( mbedtls_ssl_check_cert_usage( chain,
+-                                      ciphersuite_info,
+-                                      ! ssl->conf->endpoint,
+-                                      &ssl->session_negotiate->verify_result ) != 0 )
+-    {
+-        MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad certificate (usage extensions)" ) );
+-        if( ret == 0 )
+-            ret = MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE;
+-    }
++        if( mbedtls_ssl_check_cert_usage( chain,
++                                          ciphersuite_info,
++                                          ! ssl->conf->endpoint,
++                                          &ssl->session_negotiate->verify_result ) != 0 )
++        {
++            MBEDTLS_SSL_DEBUG_MSG( 1, ( "bad certificate (usage extensions)" ) );
++            if( ret == 0 )
++                ret = MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE;
++        }
+ 
+-    /* mbedtls_x509_crt_verify_with_profile is supposed to report a
+-     * verification failure through MBEDTLS_ERR_X509_CERT_VERIFY_FAILED,
+-     * with details encoded in the verification flags. All other kinds
+-     * of error codes, including those from the user provided f_vrfy
+-     * functions, are treated as fatal and lead to a failure of
+-     * ssl_parse_certificate even if verification was optional. */
+-    if( authmode == MBEDTLS_SSL_VERIFY_OPTIONAL &&
+-        ( ret == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED ||
+-          ret == MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE ) )
+-    {
+-        ret = 0;
+-    }
++        /* mbedtls_x509_crt_verify_with_profile is supposed to report a
++         * verification failure through MBEDTLS_ERR_X509_CERT_VERIFY_FAILED,
++         * with details encoded in the verification flags. All other kinds
++         * of error codes, including those from the user provided f_vrfy
++         * functions, are treated as fatal and lead to a failure of
++         * ssl_parse_certificate even if verification was optional. */
++        if( authmode == MBEDTLS_SSL_VERIFY_OPTIONAL &&
++            ( ret == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED ||
++              ret == MBEDTLS_ERR_SSL_BAD_HS_CERTIFICATE ) )
++        {
++            ret = 0;
++        }
+ 
+-    if( have_ca_chain == 0 && authmode == MBEDTLS_SSL_VERIFY_REQUIRED )
+-    {
+-        MBEDTLS_SSL_DEBUG_MSG( 1, ( "got no CA chain" ) );
+-        ret = MBEDTLS_ERR_SSL_CA_CHAIN_REQUIRED;
+-    }
++        if( have_ca_chain == 0 && authmode == MBEDTLS_SSL_VERIFY_REQUIRED )
++        {
++            MBEDTLS_SSL_DEBUG_MSG( 1, ( "got no CA chain" ) );
++            ret = MBEDTLS_ERR_SSL_CA_CHAIN_REQUIRED;
++        }
+ 
+-    if( ret != 0 )
+-    {
+-        uint8_t alert;
+-
+-        /* The certificate may have been rejected for several reasons.
+-           Pick one and send the corresponding alert. Which alert to send
+-           may be a subject of debate in some cases. */
+-        if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_OTHER )
+-            alert = MBEDTLS_SSL_ALERT_MSG_ACCESS_DENIED;
+-        else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_CN_MISMATCH )
+-            alert = MBEDTLS_SSL_ALERT_MSG_BAD_CERT;
+-        else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_KEY_USAGE )
+-            alert = MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT;
+-        else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_EXT_KEY_USAGE )
+-            alert = MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT;
+-        else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_NS_CERT_TYPE )
+-            alert = MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT;
+-        else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_BAD_PK )
+-            alert = MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT;
+-        else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_BAD_KEY )
+-            alert = MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT;
+-        else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_EXPIRED )
+-            alert = MBEDTLS_SSL_ALERT_MSG_CERT_EXPIRED;
+-        else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_REVOKED )
+-            alert = MBEDTLS_SSL_ALERT_MSG_CERT_REVOKED;
+-        else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_NOT_TRUSTED )
+-            alert = MBEDTLS_SSL_ALERT_MSG_UNKNOWN_CA;
+-        else
+-            alert = MBEDTLS_SSL_ALERT_MSG_CERT_UNKNOWN;
+-        mbedtls_ssl_send_alert_message( ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL,
+-                                        alert );
+-    }
++        if( ret != 0 )
++        {
++            uint8_t alert;
++
++            /* The certificate may have been rejected for several reasons.
++               Pick one and send the corresponding alert. Which alert to send
++               may be a subject of debate in some cases. */
++            if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_OTHER )
++                alert = MBEDTLS_SSL_ALERT_MSG_ACCESS_DENIED;
++            else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_CN_MISMATCH )
++                alert = MBEDTLS_SSL_ALERT_MSG_BAD_CERT;
++            else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_KEY_USAGE )
++                alert = MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT;
++            else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_EXT_KEY_USAGE )
++                alert = MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT;
++            else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_NS_CERT_TYPE )
++                alert = MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT;
++            else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_BAD_PK )
++                alert = MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT;
++            else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_BAD_KEY )
++                alert = MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT;
++            else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_EXPIRED )
++                alert = MBEDTLS_SSL_ALERT_MSG_CERT_EXPIRED;
++            else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_REVOKED )
++                alert = MBEDTLS_SSL_ALERT_MSG_CERT_REVOKED;
++            else if( ssl->session_negotiate->verify_result & MBEDTLS_X509_BADCERT_NOT_TRUSTED )
++                alert = MBEDTLS_SSL_ALERT_MSG_UNKNOWN_CA;
++            else
++                alert = MBEDTLS_SSL_ALERT_MSG_CERT_UNKNOWN;
++            mbedtls_ssl_send_alert_message( ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL,
++                                            alert );
++        }
+ 
+ #if defined(MBEDTLS_DEBUG_C)
+-    if( ssl->session_negotiate->verify_result != 0 )
+-    {
+-        MBEDTLS_SSL_DEBUG_MSG( 3, ( "! Certificate verification flags %x",
+-                                    ssl->session_negotiate->verify_result ) );
+-    }
+-    else
+-    {
+-        MBEDTLS_SSL_DEBUG_MSG( 3, ( "Certificate verification flags clear" ) );
+-    }
++        if( ssl->session_negotiate->verify_result != 0 )
++        {
++            MBEDTLS_SSL_DEBUG_MSG( 3, ( "! Certificate verification flags %x",
++                                        ssl->session_negotiate->verify_result ) );
++        }
++        else
++        {
++            MBEDTLS_SSL_DEBUG_MSG( 3, ( "Certificate verification flags clear" ) );
++        }
+ #endif /* MBEDTLS_DEBUG_C */
++    }
+ 
+     return( ret );
+ }
+@@ -3621,6 +3692,11 @@ static void ssl_handshake_params_init( mbedtls_ssl_handshake_params *handshake )
+     !defined(MBEDTLS_SSL_KEEP_PEER_CERTIFICATE)
+     mbedtls_pk_init( &handshake->peer_pubkey );
+ #endif
++
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++    handshake->client_cert_type = MBEDTLS_TLS_CERT_TYPE_X509;
++    handshake->server_cert_type = MBEDTLS_TLS_CERT_TYPE_X509;
++#endif
+ }
+ 
+ void mbedtls_ssl_transform_init( mbedtls_ssl_transform *transform )
+@@ -4578,6 +4654,26 @@ void mbedtls_ssl_conf_curves( mbedtls_ssl_config *conf,
+ }
+ #endif /* MBEDTLS_ECP_C */
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++/**
++ * Set allowed/preferred client certificate types
++ */
++void mbedtls_ssl_conf_client_certificate_types( mbedtls_ssl_config *conf,
++                                                const int *cert_types )
++{
++    conf->client_certificate_type_list = cert_types;
++}
++
++/**
++ * Set allowed/preferred server certificate types
++ */
++void mbedtls_ssl_conf_server_certificate_types( mbedtls_ssl_config *conf,
++                                                const int *cert_types )
++{
++    conf->server_certificate_type_list = cert_types;
++}
++#endif /* MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT */
++
+ #if defined(MBEDTLS_X509_CRT_PARSE_C)
+ int mbedtls_ssl_set_hostname( mbedtls_ssl_context *ssl, const char *hostname )
+ {
+@@ -6796,6 +6892,13 @@ static mbedtls_ecp_group_id ssl_preset_suiteb_curves[] = {
+ };
+ #endif
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++static int ssl_preset_certificate_types[] = {
++    MBEDTLS_TLS_CERT_TYPE_X509,
++    MBEDTLS_TLS_CERT_TYPE_NONE
++};
++#endif
++
+ /*
+  * Load default in mbedtls_ssl_config
+  */
+@@ -6864,6 +6967,11 @@ int mbedtls_ssl_config_defaults( mbedtls_ssl_config *conf,
+     memset( conf->renego_period + 2, 0xFF, 6 );
+ #endif
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++    conf->client_certificate_type_list = ssl_preset_certificate_types;
++    conf->server_certificate_type_list = ssl_preset_certificate_types;
++#endif
++
+ #if defined(MBEDTLS_DHM_C) && defined(MBEDTLS_SSL_SRV_C)
+             if( endpoint == MBEDTLS_SSL_IS_SERVER )
+             {
+@@ -7546,4 +7654,42 @@ exit:
+ #endif /* MBEDTLS_SSL_PROTO_TLS1 || MBEDTLS_SSL_PROTO_TLS1_1 || \
+           MBEDTLS_SSL_PROTO_TLS1_2 */
+ 
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++/*
++ * Check if a client certificate type proposed by the peer is in our list.
++ * Return 0 if we're willing to use it, -1 otherwise.
++ */
++int mbedtls_ssl_check_client_certificate_type( const mbedtls_ssl_context *ssl, int cert_type )
++{
++    const int *ctype;
++
++    if( ssl->conf->client_certificate_type_list == NULL )
++        return( -1 );
++
++    for( ctype = ssl->conf->client_certificate_type_list; *ctype != MBEDTLS_TLS_CERT_TYPE_NONE; ctype++ )
++        if( *ctype == cert_type )
++            return( 0 );
++
++    return( -1 );
++}
++
++/*
++ * Check if a server certificate type proposed by the peer is in our list.
++ * Return 0 if we're willing to use it, -1 otherwise.
++ */
++int mbedtls_ssl_check_server_certificate_type( const mbedtls_ssl_context *ssl, int cert_type )
++{
++    const int *ctype;
++
++    if( ssl->conf->server_certificate_type_list == NULL )
++        return( -1 );
++
++    for( ctype = ssl->conf->server_certificate_type_list; *ctype != MBEDTLS_TLS_CERT_TYPE_NONE; ctype++ )
++        if( *ctype == cert_type )
++            return( 0 );
++
++    return( -1 );
++}
++#endif /* MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT */
++
+ #endif /* MBEDTLS_SSL_TLS_C */
+diff --git a/library/version_features.c b/library/version_features.c
+index d16ad1ba..08c10cb4 100644
+--- a/library/version_features.c
++++ b/library/version_features.c
+@@ -585,6 +585,9 @@ static const char * const features[] = {
+ #if defined(MBEDTLS_X509_RSASSA_PSS_SUPPORT)
+     "MBEDTLS_X509_RSASSA_PSS_SUPPORT",
+ #endif /* MBEDTLS_X509_RSASSA_PSS_SUPPORT */
++#if defined(MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT)
++    "MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT",
++#endif /* MBEDTLS_SSL_RAW_PUBLIC_KEY_SUPPORT */
+ #if defined(MBEDTLS_ZLIB_SUPPORT)
+     "MBEDTLS_ZLIB_SUPPORT",
+ #endif /* MBEDTLS_ZLIB_SUPPORT */
+diff --git a/programs/.gitignore b/programs/.gitignore
+index d19162de..b97e99e2 100644
+--- a/programs/.gitignore
++++ b/programs/.gitignore
+@@ -29,6 +29,7 @@ pkey/rsa_sign
+ pkey/rsa_sign_pss
+ pkey/rsa_verify
+ pkey/rsa_verify_pss
++pkey/ecdh_curve25519
+ psa/crypto_examples
+ psa/psa_constant_names
+ psa/psa_constant_names_generated.c
