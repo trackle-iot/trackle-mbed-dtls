@@ -1,3 +1,7 @@
+# 4.2.1
+
+* Republish of 4.2.0 without local Guardian/Cursor configuration files.
+
 # 4.2.0
 
 * Add `socket.cidNegotiated`: `true` only when the completed handshake
