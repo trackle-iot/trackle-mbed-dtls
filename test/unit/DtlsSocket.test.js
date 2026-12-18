@@ -59,6 +59,11 @@ describe('DtlsSocket', function() {
 			expect(socket.cid.length).to.equal(server.cidLength);
 		});
 
+		it('should have cidNegotiated === false before any handshake', function () {
+			const socket = new DtlsSocket(server, '123.45.67.89', sendCb, handshakeCb, errorCb);
+			expect(socket.cidNegotiated).to.equal(false);
+		});
+
 		it('should have sessionReused === false before any handshake', function () {
 			const socket = new DtlsSocket(server, '123.45.67.89', sendCb, handshakeCb, errorCb);
 			expect(socket.sessionReused).to.equal(false);

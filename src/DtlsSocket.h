@@ -24,6 +24,7 @@ public:
 	Napi::Value GetTicketKeyHash(const Napi::CallbackInfo& info);
 	Napi::Value GetOutCounter(const Napi::CallbackInfo& info);
 	Napi::Value GetCid(const Napi::CallbackInfo& info);
+	Napi::Value GetCidNegotiated(const Napi::CallbackInfo& info);
 	Napi::Value GetSessionReused(const Napi::CallbackInfo& info);
 	DtlsSocket(const Napi::CallbackInfo& info);
 	int send_encrypted(const unsigned char *buf, size_t len);

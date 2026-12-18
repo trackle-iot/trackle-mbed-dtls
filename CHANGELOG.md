@@ -1,3 +1,9 @@
+# 4.2.0
+
+* Add `socket.cidNegotiated`: `true` only when the completed handshake
+  negotiated the RFC 9146 Connection ID with the peer. `socket.cid` is set on
+  every socket, so it cannot tell a CID peer from a pre-CID one.
+
 # 4.1.2
 
 * Fix: a `tls12_cid` record with an unknown CID from an unknown ip:port is now

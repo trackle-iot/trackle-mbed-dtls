@@ -63,7 +63,11 @@ server.listen(5684);
   ticket-based resume; empty otherwise. Use this for `deviceKeys.keyHash`
   lookup to resolve `deviceID`.
 - `cid`: this connection's RFC 9146 Connection ID (Buffer). Used internally
-  by the server for CID-based routing when the peer's ip:port changes.
+  by the server for CID-based routing when the peer's ip:port changes. It is
+  set on every socket, whether or not the peer negotiated it.
+- `cidNegotiated`: `true` after a completed handshake in which the peer
+  negotiated the CID (`mbedtls_ssl_get_peer_cid()`); `false` before the
+  handshake and for peers without CID support.
 - `sessionReused`: `true` if the completed handshake was a session-ticket
   resume rather than a full handshake.
 - `updatePeer(rinfo, oldRinfo)`: called by the server when it detects the

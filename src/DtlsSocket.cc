@@ -29,6 +29,7 @@ Napi::Value DtlsSocket::Initialize(Napi::Env& env, Napi::Object& exports) {
 		InstanceAccessor("ticketKeyHash", &DtlsSocket::GetTicketKeyHash, nullptr),
 		InstanceAccessor("outCounter", &DtlsSocket::GetOutCounter, nullptr),
 		InstanceAccessor("cid", &DtlsSocket::GetCid, nullptr),
+		InstanceAccessor("cidNegotiated", &DtlsSocket::GetCidNegotiated, nullptr),
 		InstanceAccessor("sessionReused", &DtlsSocket::GetSessionReused, nullptr),
 	});
 
@@ -119,6 +120,16 @@ Napi::Value DtlsSocket::GetOutCounter(const Napi::CallbackInfo& info) {
 Napi::Value DtlsSocket::GetCid(const Napi::CallbackInfo& info) {
 	Napi::Env env = info.Env();
 	return Napi::Buffer<unsigned char>::Copy(env, cid, MBED_CID_LEN);
+}
+
+// `cid` is set on every socket, but the peer only uses it if it sent the CID
+// extension in its ClientHello (pre-CID firmware never does).
+Napi::Value DtlsSocket::GetCidNegotiated(const Napi::CallbackInfo& info) {
+	int enabled = MBEDTLS_SSL_CID_DISABLED;
+	if (mbedtls_ssl_get_peer_cid(&ssl_context, &enabled, NULL, NULL) != 0) {
+		enabled = MBEDTLS_SSL_CID_DISABLED;
+	}
+	return Napi::Boolean::New(info.Env(), enabled == MBEDTLS_SSL_CID_ENABLED);
 }
 
 Napi::Value DtlsSocket::GetSessionReused(const Napi::CallbackInfo& info) {

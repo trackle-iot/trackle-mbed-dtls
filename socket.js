@@ -77,6 +77,11 @@ class DtlsSocket extends stream.Duplex {
 	get cid() {
 		return this.mbedSocket && this.mbedSocket.cid;
 	}
+	// True once a completed handshake negotiated the CID with the peer.
+	// `cid` is set even when the peer did not negotiate it.
+	get cidNegotiated() {
+		return (this.mbedSocket && this.mbedSocket.cidNegotiated) || false;
+	}
 	// True if the completed handshake was a native session-ticket resumption
 	// rather than a full handshake. On resume, use ticketKeyHash (not
 	// publicKeyPEM) for application identity lookup.
