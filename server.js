@@ -236,7 +236,15 @@ class DtlsServer extends EventEmitter {
 				}
 				client = entry.socket;
 			} else {
+				// No session owns this CID here (expired, closed, or held by
+				// another instance). A fresh socket would only fail the
+				// handshake with "unexpected message".
 				this._debug(`unknown CID ${cidHex} from ${key}, dropping`);
+				this.emit('unknownCid', cidHex, rinfo);
+				if (cb) {
+					cb(null, false);
+				}
+				return;
 			}
 		}
 

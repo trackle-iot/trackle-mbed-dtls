@@ -47,7 +47,8 @@ server.listen(5684);
 
 ### Server
 
-- Events: `listening`, `connection`, `secureConnection`, `clientError`, `close`.
+- Events: `listening`, `connection`, `secureConnection`, `clientError`,
+  `unknownCid` (`cidHex`, `rinfo`), `close`.
 - Methods: `listen()`, `close()`, `address()`, `getConnections()`,
   `handleMessage(msg, rinfo, cb)` (entrypoint for an external demux router).
 - Options: `key`, `stek`/`stekFile`, `ticketLifetime`, `handshakeTimeoutMin`,
@@ -108,7 +109,8 @@ ip:port whose embedded CID matches a known connection, re-routes it to that
 socket and calls `updatePeer()` instead of starting a new handshake. This is
 in-memory only and does not survive a restart or move across instances - a
 cross-instance/restart IP change falls back to a full handshake (with ticket
-resume, if the STEK is shared).
+resume, if the STEK is shared). A `tls12_cid` record whose CID is not known is
+dropped without creating a socket, and the server emits `unknownCid`.
 
 ### Connection ID patch (draft-05 -> RFC 9146 final)
 

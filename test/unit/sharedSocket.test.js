@@ -58,4 +58,22 @@ describe('shared external socket', function () {
 		const server = new DtlsServer({ key, stek: stekKey, socket: sharedSocket });
 		expect(server.handleMessage).to.be.a('function');
 	});
+
+	it('drops a tls12_cid record with an unknown CID without creating a socket', function () {
+		const server = new DtlsServer({ key, stek: stekKey, socket: sharedSocket });
+		const cid = Buffer.alloc(server._cidLen, 0xab);
+		const header = Buffer.from([25, 0xfe, 0xfd, 0x00, 0x01, 0, 0, 0, 0, 0, 1]);
+		const msg = Buffer.concat([header, cid, Buffer.alloc(30)]);
+		const rinfo = { address: '127.0.0.2', port: 40000, family: 'IPv4', size: msg.length };
+		let unknown = null;
+		let connections = 0;
+		server.on('unknownCid', (cidHex, from) => { unknown = { cidHex, from }; });
+		server.on('connection', () => { connections += 1; });
+		let cbArgs = null;
+		server.handleMessage(msg, rinfo, (...args) => { cbArgs = args; });
+		expect(unknown).to.deep.equal({ cidHex: cid.toString('hex'), from: rinfo });
+		expect(connections).to.equal(0);
+		expect(server.sockets).to.not.have.property('127.0.0.2:40000');
+		expect(cbArgs).to.deep.equal([null, false]);
+	});
 });
