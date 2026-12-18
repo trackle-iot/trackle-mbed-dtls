@@ -1,3 +1,6 @@
 build
 node_modules
 /.vscode/settings.json
+.cursor/
+.guardian.json
+.guardian/
