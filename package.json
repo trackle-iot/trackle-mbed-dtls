@@ -1,6 +1,6 @@
 {
   "name": "trackle-mbed-dtls",
-  "version": "4.1.1",
+  "version": "4.1.2",
   "description": "Node mbed DTLS",
   "main": "index.js",
   "scripts": {
@@ -8,7 +8,8 @@
     "debug": "node-gyp rebuild -j 8 --debug",
     "clean": "node-gyp clean",
     "install": "node-gyp rebuild",
-    "test": "mocha \"*.test.js\" \"test/unit/*.test.js\""
+    "test": "mocha \"*.test.js\" \"test/unit/*.test.js\"",
+    "sbom": "cyclonedx-npm --omit dev --mc-type library -o sbom.cdx.json && node scripts/apply-sbom-extra.js"
   },
   "author": "Bryce Kahle",
   "license": "Apache-2.0",
@@ -17,6 +18,7 @@
     "node-addon-api": "^8.5.0"
   },
   "devDependencies": {
+    "@cyclonedx/cyclonedx-npm": "^7.0.1",
     "chai": "^6.0.0",
     "mocha": "^11.7.1",
     "node-gyp": "^11.4.1",

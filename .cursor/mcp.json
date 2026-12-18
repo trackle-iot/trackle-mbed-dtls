@@ -1,0 +1,17 @@
+{
+    "mcpServers": {
+        "guardian": {
+            "url": "https://api.guardian.trackle.io/mcp",
+            "auth": {
+                "CLIENT_ID": "kkji8nc9u9k0pfo5kig0h",
+                "scopes": [
+                    "openid",
+                    "profile",
+                    "email",
+                    "review:read",
+                    "review:write"
+                ]
+            }
+        }
+    }
+}

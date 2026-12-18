@@ -1,0 +1,74 @@
+{
+    "metadata": {
+      "component": {
+        "supplier": {
+          "name": "IOTREADY S.r.l.",
+          "url": ["https://github.com/trackle-iot/node-mbed-dtls"]
+        },
+        "pedigree": {
+          "ancestors": [
+            {
+              "type": "library",
+              "name": "node-mbed-dtls",
+              "author": "Bryce Kahle",
+              "externalReferences": [
+                { "type": "vcs", "url": "https://github.com/particle-iot/node-mbed-dtls" }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "components": [
+      {
+        "bom-ref": "trackle-iot/mbedtls-3.6@3.6.8",
+        "type": "library",
+        "group": "trackle-iot",
+        "name": "mbedtls-3.6",
+        "version": "3.6.8",
+        "supplier": {
+          "name": "IOTREADY S.r.l.",
+          "url": ["https://github.com/trackle-iot/mbedtls-3.6"]
+        },
+        "purl": "pkg:github/trackle-iot/mbedtls-3.6@3.6.8",
+        "licenses": [{ "expression": "Apache-2.0 OR GPL-2.0-or-later" }],
+        "description": "Vendored git submodule, branch feat-mbedtls-3.6.8",
+        "pedigree": {
+          "ancestors": [
+            {
+              "type": "library",
+              "name": "mbedtls",
+              "version": "3.6.8",
+              "purl": "pkg:github/Mbed-TLS/mbedtls@3.6.8",
+              "externalReferences": [
+                { "type": "vcs", "url": "https://github.com/Mbed-TLS/mbedtls" }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "bom-ref": "Mbed-TLS/mbedtls@3.6.8",
+        "type": "library",
+        "group": "Mbed-TLS",
+        "name": "mbedtls",
+        "version": "3.6.8",
+        "supplier": {
+          "name": "Mbed TLS",
+          "url": ["https://github.com/Mbed-TLS/mbedtls"]
+        },
+        "purl": "pkg:github/Mbed-TLS/mbedtls@3.6.8",
+        "cpe": "cpe:2.3:a:trustedfirmware:mbed_tls:3.6.8:*:*:*:*:*:*:*",
+        "licenses": [{ "expression": "Apache-2.0 OR GPL-2.0-or-later" }],
+        "externalReferences": [
+          { "type": "vcs", "url": "https://github.com/Mbed-TLS/mbedtls" }
+        ]
+      }
+    ],
+    "dependencies": [
+      {
+        "ref": "trackle-iot/mbedtls-3.6@3.6.8",
+        "dependsOn": ["Mbed-TLS/mbedtls@3.6.8"]
+      }
+    ]
+  }

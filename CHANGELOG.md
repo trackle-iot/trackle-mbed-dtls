@@ -1,3 +1,10 @@
+# 4.1.2
+
+* Fix: a `tls12_cid` record with an unknown CID from an unknown ip:port is now
+  dropped instead of being fed to a new handshake socket (which always failed
+  with `clientError` "SSL - An unexpected message was received from our
+  peer"). The server emits `unknownCid` (`cidHex`, `rinfo`) instead.
+
 # 4.1.1
 
 * Upgrade bundled mbedTLS to 3.6.8 (security fixes: TLS 1.2 ClientHello and
